@@ -2,7 +2,7 @@
 import unittest
 
 from replydesk.demo import demo_config
-from replydesk.router import route
+from replydesk.router import pdf_instructions, route
 
 LONG = demo_config("http://127.0.0.1:8765")
 SHORT = demo_config("http://127.0.0.1:8765", "short")
@@ -95,6 +95,25 @@ class QuestionIntent(unittest.TestCase):
 
     def test_vague_question_goes_to_review(self):
         self.assertEqual(route("How?", LONG).reviews[0].kind, "question_ambiguous")
+
+    def test_bare_pdf_question_is_not_answered_from_a_cost_faq(self):
+        """Checklist case 2: "can i get the pdf??" was auto-answered "free to download" because the
+        only content word, "pdf", is fully covered by the approved phrasing "Is the PDF paid?"."""
+        for t in ["can i get the pdf??", "can I have the worksheet?", "where is the pdf?"]:
+            d = route(t, LONG)
+            self.assertEqual(d.pdf, "request", f"{t!r}: {d.summary}")
+            self.assertEqual(d.reply_text, pdf_instructions(LONG.triggers[0], "long"))
+            self.assertNotIn("free to download", d.reply_text)
+        for t in ["what about the worksheet?", "the pdf?"]:
+            d = route(t, LONG)
+            self.assertNotIn("free to download", d.reply_text, f"{t!r} was auto-answered")
+            self.assertEqual(d.reviews[0].kind, "question_ambiguous", f"{t!r}: {d.summary}")
+
+    def test_generic_pdf_word_without_a_request_stays_a_question(self):
+        d = route("Is the PDF paid?", LONG)
+        self.assertEqual((d.pdf, d.question), ("none", "answered"))
+        self.assertEqual(d.reply_text, "The Chart Worksheet is free to download.")
+        self.assertEqual(route("don't send me the PDF", LONG).reply_text, "")
 
     def test_question_about_pdf_is_answered_not_delivered(self):
         d = route("Is the worksheet free?", LONG)

@@ -252,6 +252,27 @@ class Store:
              iso(utcnow()), status))
         return cur.rowcount == 1
 
+    def commit_page(self, cid, rows, gaps: list) -> int:
+        """Store one page of comments together with the scan position after it, atomically.
+
+        rows: [(comment dict, is_own_comment)]. gaps: every walk still open after this page.
+        A worker killed mid-page rolls the whole page back and leaves the previous position,
+        so a partly imported page can never look like a finished scan. Returns new viewer comments.
+        """
+        self.db.execute("BEGIN IMMEDIATE")
+        try:
+            new = 0
+            for c, own in rows:
+                if self.insert_comment(cid, c, "ignored_own" if own else "new") and not own:
+                    new += 1
+            self.db.execute("UPDATE campaigns SET scan_gaps=?, scan_incomplete=? WHERE id=?",
+                            (json.dumps(gaps) if gaps else None, 1 if gaps else 0, cid))
+            self.db.execute("COMMIT")
+            return new
+        except BaseException:
+            self.db.execute("ROLLBACK")
+            raise
+
     def newest_comment_time(self, cid) -> str | None:
         """Newest stored publishedAt (all from the API, so one string format)."""
         r = self.db.execute("SELECT MAX(published_at) FROM comments WHERE campaign_id=?", (cid,)).fetchone()

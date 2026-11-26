@@ -19,7 +19,7 @@ Python 3.10+, **standard library only** (no `pip install` needed). `pypdf`, if i
 cd "C:\Users\samee\Documents\ChatGPT\youtube automation\replydesk"
 ```
 
-Run the tests (60 tests, about 7 s):
+Run the tests (61 tests, about 8 s):
 
 ```powershell
 python -m unittest discover -s tests -v
@@ -138,7 +138,7 @@ To lift the hold after you resolve the question (for example with Google or coun
 
 | Concern | Implementation |
 |---|---|
-| **Polling** (interval, pagination, gaps, own-comment filter, start time, quota and backoff) | `replydesk/engine.py:70` `Engine.fetch`: a head walk from the newest page stops once it passes the newest stored comment. A walk cut short by an error or the page cap records a gap (continuation token + timestamp floor). Gaps are saved on the campaign (`store.py:321` `set_scan_gaps`), survive restarts, and are resumed until they reach their floor. A rejected token is re-walked from the top. Interval loop: `replydesk/server.py:20` `Poller`. API call: `replydesk/youtube.py:83` `LiveYouTube.list_threads` |
+| **Polling** (interval, pagination, gaps, own-comment filter, start time, quota and backoff) | `replydesk/engine.py:70` `Engine.fetch`: a head walk from the newest page stops once it passes the newest stored comment. A walk cut short by an error or the page cap records a gap (continuation token + timestamp floor). Every walk is saved as open before the first fetch, and each page's comments are committed in one transaction with that walk's new position (`Store.commit_page`), so a worker killed mid-scan leaves an exact record of what remains. Gaps survive restarts and are resumed until they reach their floor. A rejected token is re-walked from the top. Interval loop: `replydesk/server.py:20` `Poller`. API call: `replydesk/youtube.py:83` `LiveYouTube.list_threads` |
 | **Question answering** | `replydesk/answerer.py:99` `answer_clause`: canonical content terms (synonyms + stemming). It auto-answers only when one approved phrasing covers **every** fact word in the question (score ≥0.6). A related question with an uncovered word ("end" vs "start") goes to review, naming that word. Otherwise the question is unsupported, with the missing words named. Clause splitting: `replydesk/textnorm.py:43` |
 | **Trigger matching** | `replydesk/matcher.py:64` `classify_clause`: per clause and trigger, returns `problem` > `declined` > `request` > `mention`. Covers bare keyword plus fillers, configured phrases, request verbs and question-form requests. `match_pdf` at `matcher.py:103` |
 | **Combining intents into one reply** | `replydesk/router.py:50` `route`: both intents evaluated independently; resolved parts become one reply (answer first, then PDF instructions); unresolved parts become review items |
@@ -148,7 +148,7 @@ To lift the hold after you resolve the question (for example with Google or coun
 | **Authorisation, start/pause/resume, review replies** | `replydesk/service.py:70` summary; `:107` `_verify_ownership` (shared); `:122` start; `:140` pause; `:147` resume (re-auth and ownership re-check if rules changed; failure leaves it paused); `:174` `review_reply` refuses a reply unless the comment's video is the campaign's current, authorised video; `:50` config edits auto-pause |
 | **YouTube boundary** | `replydesk/youtube.py`: `LiveYouTube` (official API over HTTPS, error mapping at `:146`) and `SimYouTube` (`:166`, demo only, same JSON shapes, persistent, fault injection) |
 | **OAuth** | `replydesk/oauth.py:79` loopback + PKCE consent; `:124` refreshing token provider; `revoke` |
-| **Tests** | `tests/test_routing.py` (matching, answering, related-question and polarity cases, composition, Shorts); `tests/test_engine.py` (end-to-end, pagination, restarts, overlapping threads, timeouts, crash mid-send, quota, pause race, re-auth, first-round review regressions, live hold, retention, live error mapping); `tests/test_scan_upgrade_video.py` (page-cap continuation across restarts and arrivals, rejected tokens, upgrade of a populated original-schema database from `tests/fixtures/schema_d248a65.sql`, video binding) |
+| **Tests** | `tests/test_routing.py` (matching, answering, related-question and polarity cases, composition, Shorts); `tests/test_engine.py` (end-to-end, pagination, restarts, overlapping threads, timeouts, crash mid-send, quota, pause race, re-auth, first-round review regressions, live hold, retention, live error mapping); `tests/test_crash_recovery.py` (worker hard-killed after page one, fresh worker recovers all 102 comments); `tests/test_scan_upgrade_video.py` (page-cap continuation across restarts and arrivals, rejected tokens, upgrade of a populated original-schema database from `tests/fixtures/schema_d248a65.sql`, video binding) |
 
 ### Review fixes (after commit d248a65)
 

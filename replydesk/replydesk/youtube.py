@@ -247,6 +247,8 @@ class SimYouTube:
             raise TransientError("HTTP 503 backendError (simulated)")
         if page_token and self._fault("transient_list_next_page"):
             raise TransientError("HTTP 503 backendError on a later page (simulated)")
+        if page_token and self._fault("crash_next_page"):
+            os._exit(77)   # simulate the worker process being killed mid-scan (no cleanup runs)
         if page_token and self._fault("invalid_page_token"):
             raise PermanentError("HTTP 400 invalidPageToken (simulated)")
         offset = int(page_token or 0)

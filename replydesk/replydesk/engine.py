@@ -68,74 +68,85 @@ class Engine:
 
     # ------------------------------------------------------------------
     def fetch(self, camp: dict, cfg: CampaignConfig) -> int:
-        """Fetch new top-level comments without leaving holes.
+        """Fetch new top-level comments without leaving holes, even if the worker is killed.
 
         Each poll runs a *head walk* from the newest page, stopping once it passes the
-        newest comment stored before this poll (or the campaign start). A walk cut short
-        by an error or by the page cap records a *gap*: its continuation page token plus
-        the timestamp ("floor") below which coverage is already complete. Gaps are saved
-        on the campaign, survive restarts, and are resumed on later polls until each
-        reaches its floor. Floors are timestamps rather than "a page of known comments",
-        so page tokens that shift as comments arrive cause re-reads, never skips. If
-        YouTube rejects a saved token, that gap is re-walked from the top to its floor.
-        Head walk and gap walks each get MAX_PAGES_PER_POLL pages per poll.
+        newest comment stored before this poll (or the campaign start), then resumes any
+        *gaps*: walks left unfinished by an earlier poll, each a continuation page token
+        plus the timestamp ("floor") below which coverage is already complete.
+
+        Durability: before any page is fetched, every walk this poll will make (the head
+        walk included) is saved as open. Each page's comments are then committed in ONE
+        transaction with that walk's new position (`Store.commit_page`), and a walk is
+        closed only in the transaction that stores its last page. So a worker killed at any
+        point leaves an exact record of what remains, and a later poll cannot mistake a
+        partly imported scan for a finished one (its head floor rises, but the open walk
+        still covers everything below).
+
+        Floors are timestamps rather than "a page of known comments", so page tokens that
+        shift as comments arrive cause re-reads, never skips. A rejected token is re-walked
+        from the top to its floor. Head walk and gap walks each get MAX_PAGES_PER_POLL
+        pages per poll; a capped walk stays open at its saved position.
         """
         start = parse_iso(camp["start_at"])
         newest = self.store.newest_comment_time(self.cid)
         head_floor = newest if newest and parse_iso(newest) > start else camp["start_at"]
-        walks = [{"token": None, "floor": head_floor, "head": True}]
-        walks += [{"token": g["token"], "floor": g["floor"], "head": False}
-                  for g in json.loads(camp["scan_gaps"] or "[]")]
+        head = {"token": None, "floor": head_floor}
+        saved = [{"token": g["token"], "floor": g["floor"]} for g in json.loads(camp["scan_gaps"] or "[]")]
+        open_walks = [head] + [g for g in saved if g != head]
+        self.store.set_scan_gaps(self.cid, open_walks)          # durable before the first fetch
         budget = {True: MAX_PAGES_PER_POLL, False: MAX_PAGES_PER_POLL}
-        gaps, new, pages, error = [], 0, 0, None
+        new, pages, error = 0, 0, None
 
-        for w in walks:
-            token, floor, head = w["token"], parse_iso(w["floor"]), w["head"]
-            if error:                                   # keep unvisited gaps for next time
-                if not head:
-                    gaps.append({"token": token, "floor": w["floor"]})
-                continue
-            retried = False
+        for w in list(open_walks):
+            if error:
+                break                                           # unvisited walks stay open
+            is_head, floor, retried = w is head, parse_iso(w["floor"]), False
             while True:
-                if budget[head] <= 0:
-                    gaps.append({"token": token, "floor": w["floor"]})
+                if budget[is_head] <= 0:
                     self.store.event(self.cid, "poll_truncated",
-                                     f"page cap reached; {'new' if head else 'older'} comments continue next poll")
-                    break
+                                     f"page cap reached; {'new' if is_head else 'older'} comments continue next poll")
+                    break                                       # stays open at its saved position
                 try:
-                    resp = self.yt.list_threads(cfg.video_id, token, 100)
+                    resp = self.yt.list_threads(cfg.video_id, w["token"], 100)
                 except PermanentError as e:
-                    if token and not retried:
+                    if w["token"] and not retried:
                         # Saved continuation token rejected (e.g. expired): re-walk from the top.
                         self.store.event(self.cid, "page_token_rejected", f"{e}; re-reading from the newest page")
-                        token, retried = None, True
+                        w["token"], retried = None, True
+                        self.store.set_scan_gaps(self.cid, open_walks)
                         continue
                     error = e
-                    break
                 except YouTubeError as e:
                     error = e
-                    if token or not head:
-                        gaps.append({"token": token, "floor": w["floor"]})
+                if error:
+                    if is_head and w["token"] is None:
+                        open_walks.remove(w)                    # nothing read; next poll's head walk redoes it
                     break
-                budget[head] -= 1
+                budget[is_head] -= 1
                 pages += 1
-                passed = False
+                rows, passed = [], False
                 for c in (parse_thread(i) for i in resp.get("items", [])):
                     t = parse_iso(c["published_at"])
                     if t < start:
                         passed = True
                         continue
                     if t < floor:
-                        passed = True                   # already covered; insert below is a no-op
+                        passed = True                           # already covered; insert is a no-op
                     c["video_id"] = c.get("video_id") or cfg.video_id
-                    own = c["author_channel_id"] == cfg.channel_id
-                    if self.store.insert_comment(self.cid, c, "ignored_own" if own else "new") and not own:
-                        new += 1
-                token = resp.get("nextPageToken")
-                if passed or not token:
+                    rows.append((c, c["author_channel_id"] == cfg.channel_id))
+                nxt = resp.get("nextPageToken")
+                done = passed or not nxt
+                if done:
+                    open_walks.remove(w)
+                else:
+                    w["token"] = nxt
+                new += self.store.commit_page(self.cid, rows, open_walks)   # page + position, one transaction
+                if done:
                     break
 
-        self.store.set_scan_gaps(self.cid, gaps)
+        self.store.set_scan_gaps(self.cid, open_walks)
+        gaps = open_walks
         left = f"; {len(gaps)} unfinished walk(s) continue next poll" if gaps else ""
         if new:
             self.store.event(self.cid, "poll", f"{new} new comment(s), {pages} page(s){left}")

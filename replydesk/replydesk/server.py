@@ -76,8 +76,8 @@ def make_handler(svc: Service, base_url: str):
 
         def do_GET(self):
             path = self.path.split("?")[0]
-            if path in ("/", "/index.html"):
-                with open(os.path.join(STATIC, "index.html"), "rb") as f:
+            if path in ("/", "/index.html", "/privacy"):
+                with open(os.path.join(STATIC, "privacy.html" if path == "/privacy" else "index.html"), "rb") as f:
                     return self._send(200, f.read(), "text/html; charset=utf-8")
             if path == "/api/state":
                 st = svc.state()

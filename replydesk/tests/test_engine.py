@@ -8,6 +8,7 @@ import threading
 import time
 import unittest
 import urllib.error
+from unittest.mock import patch
 from datetime import timedelta
 
 from replydesk.demo import demo_config, seed
@@ -154,7 +155,7 @@ class Duplicates(Harness):
         self.assertEqual(len(self.sim.replies_to(c)), 1)
         self.assertEqual(row["reply_id"], self.sim.replies_to(c)[0]["id"])
 
-    def test_timeout_before_insert_retries_once(self):
+    def test_timeout_before_insert_waits_for_review(self):
         self.start()
         c = self.comment("guide!")
         self.sim.inject_fault("timeout_before_insert")
@@ -163,7 +164,13 @@ class Duplicates(Harness):
         self.assertEqual(len(self.sim.replies_to(c)), 0)
         self.svc.cycle()
         row = self.outbox(c)
-        self.assertEqual((row["status"], row["sent_via"], row["attempts"]), ("sent", "posted", 2))
+        self.assertEqual((row["status"], row["attempts"]), ("held", 1))
+        self.new_service().cycle()
+        self.assertEqual(self.sim.replies_to(c), [])
+        review, = self.svc.store.open_reviews(self.svc.campaign()["id"])
+        self.assertEqual(review["kind"], "uncertain_delivery")
+        self.svc.review_reply(review["id"], review["draft_text"])
+        self.svc.cycle()
         self.assertEqual(len(self.sim.replies_to(c)), 1)
 
     def test_crash_mid_send_is_reconciled(self):
@@ -184,6 +191,20 @@ class Duplicates(Harness):
 
 
 class PauseAndAuthorisation(Harness):
+    def test_pause_during_reconciliation_stops_next_attempt(self):
+        self.start()
+        c = self.comment("guide!")
+        self.sim.inject_fault("quota_insert")
+        self.svc.cycle()
+        eng = self.svc.engine()
+        def pause_during_lookup(_row):
+            self.svc.pause()
+
+        with patch.object(eng, "reconcile", side_effect=pause_during_lookup):
+            self.assertEqual(eng.send_one(self.outbox(c)["id"]), "paused")
+        self.assertEqual(self.outbox(c)["attempts"], 1)
+        self.assertEqual(self.sim.replies_to(c), [])
+
     def _queue(self, text="GUIDE"):
         c = self.comment(text)
         camp = self.svc.campaign()

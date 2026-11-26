@@ -70,6 +70,14 @@ def classify_clause(clause: Clause, trig: Trigger, generic_ok: bool) -> PdfMatch
     if (mentions_pdf or mentions_generic) and PROBLEM.search(text):
         return PdfMatch(trig.id, "problem", text, "delivery-problem words")
 
+    if clause.question and (mentions_generic or mentions_pdf) and QUESTION_REQUEST.search(text):
+        # A link or PDF can qualify a different object, such as a camera or a PDF viewer.
+        request_words = FILLERS | set(GENERIC_NOUNS) | {"get", "have", "find", "access", "can", "i", "we"}
+        for name in nouns + trig.phrases:
+            request_words.update(tokens(name))
+        if set(tokens(QUESTION_REQUEST.sub(" ", text))) - request_words:
+            return None
+
     for phrase in trig.phrases:
         p = tokens(phrase)
         if p and contains_seq(clause.tokens, p) and not NEGATION.search(text):

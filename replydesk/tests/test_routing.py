@@ -110,6 +110,10 @@ class QuestionIntent(unittest.TestCase):
             self.assertEqual(d.reviews[0].kind, "question_ambiguous", f"{t!r}: {d.summary}")
 
     def test_generic_pdf_word_without_a_request_stays_a_question(self):
+        for text in ["Where can I get the link to your camera?", "Can I get the PDF viewer you use?",
+                     "Can I get the guide to your microphone?"]:
+            d = route(text, LONG)
+            self.assertEqual((d.outcome, d.reply_text), ("review", ""), text)
         d = route("Is the PDF paid?", LONG)
         self.assertEqual((d.pdf, d.question), ("none", "answered"))
         self.assertEqual(d.reply_text, "The Chart Worksheet is free to download.")

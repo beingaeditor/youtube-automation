@@ -224,12 +224,31 @@ class Engine:
             try:
                 found = self.reconcile(prior)
             except YouTubeError as e:
-                self.store.release(outbox_id, back, f"reconcile failed: {e}")
-                return "error"
+                if back != "unknown":
+                    self.store.release(outbox_id, back, f"reconcile failed: {e}")
+                    return "error"
+                found = None
             if found:
                 self.store.mark_sent(outbox_id, found, "reconciled")
                 self.store.event(self.cid, "reply_reconciled", f"outbox {outbox_id} -> {found}")
                 return "sent"
+            if back == "unknown":
+                reason = "Delivery is uncertain. Check the thread before choosing whether to reply."
+                self.store.db.execute("BEGIN IMMEDIATE")
+                try:
+                    held = self.store.db.execute(
+                        "UPDATE outbox SET status='held', lease_owner=NULL, lease_until=NULL, last_error=? "
+                        "WHERE id=? AND lease_owner=?", (reason, outbox_id, self.owner))
+                    if held.rowcount != 1:
+                        self.store.db.execute("ROLLBACK")
+                        return "not-claimed"
+                    self.store.add_review(self.cid, prior["comment_id"], "uncertain_delivery", reason,
+                                          f"outbox {outbox_id}", prior["text"])
+                    self.store.db.execute("COMMIT")
+                except BaseException:
+                    self.store.db.execute("ROLLBACK")
+                    raise
+                return "held"
 
         # The reply must still match the campaign's current video and rules.
         stale = self._refresh_if_stale(prior)
@@ -241,7 +260,10 @@ class Engine:
             self._send_failed_review(prior, "Gave up after repeated send failures.")
             return "failed"
 
-        self.store.mark_attempt(outbox_id)
+        if not self.store.mark_attempt(outbox_id, self.owner):
+            self.store.db.execute("UPDATE outbox SET status=?, lease_owner=NULL, lease_until=NULL "
+                                  "WHERE id=? AND lease_owner=?", (back, outbox_id, self.owner))
+            return "paused"
         try:
             resp = self.yt.insert_reply(prior["parent_id"], prior["text"])
         except AmbiguousSendError as e:

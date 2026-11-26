@@ -61,6 +61,12 @@ def _post(url, fields) -> dict:
             return json.loads(r.read() or b"{}")
     except urllib.error.HTTPError as e:
         body = e.read().decode(errors="replace")[:300]
+        if url == REVOKE_URI and e.code == 400:
+            try:
+                if json.loads(body).get("error") == "invalid_token":
+                    return {}  # A previous attempt or the account owner already revoked it.
+            except (ValueError, AttributeError):
+                pass
         raise AuthError(f"Token endpoint HTTP {e.code}: {body}") from None
 
 
@@ -152,8 +158,5 @@ def revoke(token_path: str = DEFAULT_TOKEN_PATH) -> None:
         tok = json.load(f)
     t = tok.get("refresh_token") or tok.get("access_token")
     if t:
-        try:
-            _post(REVOKE_URI, {"token": t})
-        except AuthError:
-            pass
+        _post(REVOKE_URI, {"token": t})
     os.remove(token_path)

@@ -57,6 +57,7 @@ textarea{resize:vertical;min-height:60px}
   <button data-page="activity">Activity <span class="count" id="nActivity">0</span></button>
   <button data-page="review">Review queue <span class="count" id="nReview">0</span></button>
   <button data-page="demo" id="navDemo">Demo console</button>
+  <a href="/privacy" target="_blank" rel="noopener">Privacy and terms</a>
   <div class="foot" id="foot"></div>
 </nav>
 <main>
@@ -71,7 +72,7 @@ textarea{resize:vertical;min-height:60px}
 
 <section id="campaign">
   <h2>Authorise &amp; run</h2>
-  <p class="lead">Review what this campaign will do publicly, then start it. While active, new comments are handled without clicking Approve. Only exceptions reach the review queue.</p>
+  <p class="lead">Review the channel, video, and posting settings below before starting the campaign.</p>
   <div class="grid2">
     <div class="panel"><h3>What you are authorising</h3><dl class="kv" id="authKv"></dl></div>
     <div class="panel"><h3>Status</h3><dl class="kv" id="statusKv"></dl></div>
@@ -139,7 +140,7 @@ textarea{resize:vertical;min-height:60px}
   <div class="grid2">
     <div class="panel"><h3>Viewer destinations</h3><p id="dLinks"></p></div>
     <div class="panel"><h3>Fault injection</h3>
-      <div class="row"><button class="btn" data-fault="quota_list">Quota error on next poll</button><button class="btn" data-fault="timeout_after_insert">Timeout after next send succeeds</button></div>
+      <div class="row"><button class="btn" data-fault="quota_list">Quota error on next poll</button><button class="btn" data-fault="timeout_after_insert">Timeout after next send succeeds</button><button class="btn" data-fault="timeout_before_insert">Timeout before next reply is saved</button></div>
       <p class="reason">Simulated quota used: <span id="dQuota">0</span> units</p></div>
   </div>
   <div class="panel"><h3>Reset demo</h3><div class="row"><button class="btn" data-reset="long">Reset as long-form video</button><button class="btn" data-reset="short">Reset as Short</button></div></div>
@@ -298,7 +299,7 @@ $("#startBtn").onclick=async()=>{
   if(dirty) return note("Save your configuration changes first.",true);
   try{ if(S.campaign.status==="draft") await api("/api/start",{confirm_hash:S.authorization.config_hash}); else await api("/api/resume",{confirm_hash:S.authorization.config_hash}); $("#authCheck").checked=false; note("Campaign active."); refresh(); }catch(e){note(e.message,true);}
 };
-$("#pauseBtn").onclick=async()=>{await api("/api/pause",{}); note("Paused. Nothing will be posted until you resume."); refresh();};
+$("#pauseBtn").onclick=async()=>{await api("/api/pause",{}); note("Paused. A send already in progress may still appear on YouTube."); refresh();};
 $("#resumeBtn").onclick=async()=>{try{await api("/api/resume",{}); note("Resumed."); refresh();}catch(e){note(e.message,true); page("campaign");}};
 $("#pollBtn").onclick=async()=>{try{const r=await api("/api/poll",{}); note(r.skipped?`Skipped: ${r.skipped}`:`Fetched ${r.fetched}, routed ${r.routed}, posted ${r.sent}.`); refresh();}catch(e){note(e.message,true);}};
 const examples=["guide!","Where does the worked example begin?","GUIDE please, and when does the example start?","The guide link is broken","I don't need the guide","Which broker do you recommend for options trading?","send me the worksheet","Is the worksheet free?"];

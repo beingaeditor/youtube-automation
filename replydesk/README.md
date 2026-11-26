@@ -7,9 +7,9 @@ ReplyDesk watches one creator-owned video and handles two recurring viewer reque
    - long-form videos get the creator-approved download link;
    - Shorts get the exact channel-profile link label to tap.
 
-The creator configures the campaign once, authorises it, and presses Start. Supported comments are handled without clicking Approve. Only exceptions go to the review queue: unsupported or ambiguous questions, reported PDF problems, and failed sends.
+The creator configures the campaign, reviews the rules, and presses Start. Demo mode posts supported replies automatically. Default live mode holds each draft for approval. The review queue also shows unsupported questions, PDF problems and uncertain sends.
 
-Python 3.10+, **standard library only** (no `pip install` needed). `pypdf`, if installed, is used only by the walkthrough to verify the demo PDF.
+Python 3.10+. Quota-reset handling uses the system time-zone database or the Python `tzdata` package on Windows. The walkthrough optionally uses `pypdf` to inspect the demo PDF.
 
 ---
 
@@ -19,7 +19,7 @@ Python 3.10+, **standard library only** (no `pip install` needed). `pypdf`, if i
 cd "C:\Users\samee\Documents\ChatGPT\youtube automation\replydesk"
 ```
 
-Run the tests (61 tests, about 8 s):
+Run the offline test suite:
 
 ```powershell
 python -m unittest discover -s tests -v
@@ -70,7 +70,13 @@ python -m replydesk status --mode demo
 
 ---
 
-## Live mode (not yet run against YouTube: the first public test is yours)
+## Local acceptance and client pilot
+
+The November 26 pre-change checklist at commit `4f0543c` totals **7 passed and 6 failed** across 13 cases. Cases 2, 4, 7, 8, 10 and 13 failed. This historical checklist is separate from the unit tests and simulated walkthrough.
+
+For local review, run the demo and try a worksheet request, an unrelated camera-link request, a decline, and Pause. On Windows, quota-reset handling needs the Pacific time-zone database; install `tzdata` if your Python installation lacks it.
+
+## Live mode (client test pending)
 
 1. In Google Cloud Console:
    - create a project and enable **YouTube Data API v3**;
@@ -87,7 +93,7 @@ python -m replydesk status --mode demo
    ```
 4. Under **Video & schedule**, enter your channel ID, video ID and type, then add your answers and triggers, then **Save**.
 5. On **Campaign**, review the authorisation and press **Start**. Start calls `channels.list?mine=true` and `videos.list`, and refuses unless the signed-in channel owns the video.
-6. To withdraw access:
+6. To erase the live campaign and withdraw access, stop all live dashboards and polling processes, then run:
    ```powershell
    python -m replydesk revoke
    ```
@@ -124,11 +130,11 @@ To lift the hold after you resolve the question (for example with Google or coun
 
 - **Quota:** default 10,000 units/day, resetting at midnight Pacific. `commentThreads.list` = 1 unit, `comments.insert` = 50 units, so roughly 200 replies/day before polling cost. Raising quota requires an API Compliance Audit (III.D.3). On `quotaExceeded`, the engine stops polling and sending until the reset (`engine.py:31`).
 - **Retention:** API data must be deleted or refreshed within 30 days (III.E.4.c). `python -m replydesk purge --days 30` clears viewer text and names but keeps comment IDs and decisions, so duplicate prevention still works. Schedule it daily for live use.
-- **Privacy policy:** a publicly used app needs a privacy policy with the disclosures in III.A.2, and must honour revocation within 7 days (III.D.2). None is written yet.
+- **Privacy:** the sign-in command presents the local privacy notice, also accessible at `/privacy`. Before client deployment, publish operator contact details, verify retention for all stored identifiers, and arrange cleanup for consent withdrawn in Google settings. The local revoke command erases live campaign records even if the token is missing. If Google revocation fails, rerun it.
 - **OAuth app verification:** I did not confirm whether `youtube.force-ssl` is classified sensitive or restricted, or the refresh-token lifetime for apps left in "Testing" status. Expect re-authorisation prompts until the app is verified or published.
 - **Spam policy:** repetitive or templated comments and links that drive traffic off YouTube are risk areas (https://support.google.com/youtube/answer/2801973). Mitigations:
   - replies are only sent to viewers who asked;
-  - each comment gets at most one reply;
+  - one automatic reply is queued per comment, and the creator may send a separate follow-up for an unresolved question;
   - Shorts replies contain no links.
 - **Text field:** `textOriginal` is only guaranteed for the comment's author, so the client requests `textFormat=plainText` and reads `textDisplay` for viewers' comments.
 
@@ -144,7 +150,7 @@ To lift the hold after you resolve the question (for example with Google or coun
 | **Combining intents into one reply** | `replydesk/router.py:50` `route`: both intents evaluated independently; resolved parts become one reply (answer first, then PDF instructions); unresolved parts become review items |
 | **PDF delivery** | `replydesk/router.py:21` `pdf_instructions` (long = `{url}`, Short = `{profile_label}`, no links). Config validation that Shorts wording has no URL: `replydesk/config.py`. Demo PDF: `replydesk/demo.py:71`. Served at `/files/…`, simulated profile page at `/demo/channel` (`server.py`) |
 | **Duplicate prevention** | `replydesk/store.py:40` comment ID primary key; `store.py:76` `UNIQUE(comment_id, purpose)` on the outbox; `store.py:266` `save_decision` only routes comments still `new` (atomic); `store.py:331` `claim` (BEGIN IMMEDIATE + lease; stale `sending` becomes `unknown`); `store.py:233` poll lease |
-| **Recheck before send, reconcile after timeout, stale replies** | `replydesk/engine.py:196` `send_one`: status recheck at `engine.py:205`, then reconcile against the text that may already be live, then the stale check at `engine.py:224`, then send. `engine.py:257` `_refresh_if_stale`: a reply whose comment is on another video, or whose origin is unknown, is held for review. One composed under older rules is rebuilt from the current rules (cancelled with a review if they no longer apply; re-held for approval in live mode). `engine.py:303` `reconcile` |
+| **Pause, uncertain delivery, and stale replies** | The sender checks active status when recording each send attempt. An already-started send can still complete. After an ambiguous send it checks the thread. If it cannot confirm delivery, a person checks the thread before deciding whether to reply. Changed rules or video can rebuild, cancel or hold queued replies. |
 | **Authorisation, start/pause/resume, review replies** | `replydesk/service.py:70` summary; `:107` `_verify_ownership` (shared); `:122` start; `:140` pause; `:147` resume (re-auth and ownership re-check if rules changed; failure leaves it paused); `:174` `review_reply` refuses a reply unless the comment's video is the campaign's current, authorised video; `:50` config edits auto-pause |
 | **YouTube boundary** | `replydesk/youtube.py`: `LiveYouTube` (official API over HTTPS, error mapping at `:146`) and `SimYouTube` (`:166`, demo only, same JSON shapes, persistent, fault injection) |
 | **OAuth** | `replydesk/oauth.py:79` loopback + PKCE consent; `:124` refreshing token provider; `revoke` |

@@ -1,12 +1,19 @@
 """Exercise the production request builder offline at the HTTP boundary."""
 import io
 import json
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlsplit
 
 from replydesk.youtube import LiveYouTube, AmbiguousSendError, PermanentError, QuotaExceeded
+from replydesk.__main__ import main
+from replydesk.demo import demo_config
+from replydesk.oauth import AuthError, TokenProvider
+from replydesk.store import Store
 
 
 class LiveHTTP(unittest.TestCase):
@@ -42,3 +49,33 @@ class LiveHTTP(unittest.TestCase):
         self.send.side_effect = TimeoutError()
         with self.assertRaises(AmbiguousSendError):
             self.client.insert_reply("parent", "Approved text")
+
+    def test_expired_token_refreshes_before_request(self):
+        with TemporaryDirectory() as root:
+            token = Path(root) / "token.json"
+            token.write_text(json.dumps(dict(refresh_token="refresh", client_id="client", client_secret="secret")))
+            self.send.side_effect = [io.BytesIO(b'{"access_token":"renewed","expires_in":3600}'),
+                                     io.BytesIO(b'{"items":[]}')]
+            LiveYouTube(TokenProvider(str(token))).list_threads("video")
+            self.assertEqual(self.send.call_args.args[0].get_header("Authorization"), "Bearer renewed")
+
+    def test_revocation_clears_live_data_and_can_retry_remote_failure(self):
+        with TemporaryDirectory() as root:
+            token = Path(root) / "test-token.json"
+            token.write_text('{"refresh_token":"test-only"}')
+            db = Path(root) / "live" / "replydesk.sqlite"
+            store = Store(str(db))
+            cfg = demo_config("http://localhost")
+            store.create_campaign("live", json.dumps(cfg.to_dict()), cfg.config_hash())
+            store.db.close()
+            with patch.dict(os.environ, REPLYDESK_DATA_ROOT=root, REPLYDESK_TOKEN_PATH=str(token)):
+                self.send.side_effect = HTTPError("url", 503, "unavailable", {}, io.BytesIO())
+                with self.assertRaises(AuthError):
+                    main(["revoke"])
+                self.assertTrue(token.exists())
+                store = Store(str(db))
+                self.assertIsNone(store.get_campaign())
+                store.db.close()
+                self.send.side_effect = HTTPError("url", 400, "invalid", {}, io.BytesIO(b'{"error":"invalid_token"}'))
+                self.assertEqual(main(["revoke"]), 0)
+                self.assertFalse(token.exists())

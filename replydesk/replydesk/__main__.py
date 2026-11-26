@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import os
 import sys
 
 
@@ -49,17 +50,29 @@ def main(argv=None) -> int:
     if a.cmd == "walkthrough":
         from .walkthrough import run
         return run()
+    from .app import build, data_dir, sim_for
+    from .oauth import DEFAULT_TOKEN_PATH, authorize, revoke
+    from .store import Store
+    token_path = os.environ.get("REPLYDESK_TOKEN_PATH", DEFAULT_TOKEN_PATH)
     if a.cmd == "auth":
-        from .oauth import authorize
-        authorize(a.client_secrets)
+        from pathlib import Path
+        notice = Path(__file__).resolve().parents[1] / "static" / "privacy.html"
+        print(f"Review the ReplyDesk privacy notice and terms before signing in: {notice.as_uri()}")
+        if input("Do you agree to the notice and terms? [y/N] ").strip().lower() not in ("y", "yes"):
+            return 1
+        authorize(a.client_secrets, token_path)
         return 0
     if a.cmd == "revoke":
-        from .oauth import revoke
-        revoke()
-        print("Token revoked and deleted.")
+        db_path = os.path.join(data_dir("live"), "replydesk.sqlite")
+        if os.path.isfile(db_path):
+            store = Store(db_path)
+            try:
+                store.wipe()
+            finally:
+                store.db.close()
+        revoke(token_path)
+        print("Live campaign data cleared. The local token has been removed or was already absent.")
         return 0
-
-    from .app import build, data_dir, sim_for
     if a.cmd == "serve":
         from .server import serve
         serve(build(a.mode), port=a.port)
@@ -90,7 +103,11 @@ def main(argv=None) -> int:
                   + (f"; review: {[v['kind'] for v in c['reviews']]}" if c["reviews"] else ""))
         return 0
     if a.cmd == "purge":
-        n = build("live").store.purge_older_than(a.days)
+        store = Store(os.path.join(data_dir("live"), "replydesk.sqlite"))
+        try:
+            n = store.purge_older_than(a.days)
+        finally:
+            store.db.close()
         print(f"Cleared viewer text from {n} comment(s) older than {a.days} days.")
         return 0
     return 2

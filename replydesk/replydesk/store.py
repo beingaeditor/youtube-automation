@@ -372,9 +372,11 @@ class Store:
             self.db.execute("ROLLBACK")
             raise
 
-    def mark_attempt(self, outbox_id):
-        self.db.execute("UPDATE outbox SET attempts=attempts+1, last_attempt_at=? WHERE id=?",
-                        (iso(utcnow()), outbox_id))
+    def mark_attempt(self, outbox_id, owner):
+        return self.db.execute(
+            "UPDATE outbox SET attempts=attempts+1, last_attempt_at=? WHERE id=? AND lease_owner=? "
+            "AND campaign_id IN (SELECT id FROM campaigns WHERE status='active')",
+            (iso(utcnow()), outbox_id, owner)).rowcount == 1
 
     def release(self, outbox_id, status, error=None):
         self.db.execute("UPDATE outbox SET status=?, lease_owner=NULL, lease_until=NULL, last_error=? WHERE id=?",
@@ -417,9 +419,15 @@ class Store:
         return self._all("SELECT * FROM events WHERE campaign_id=? ORDER BY id DESC LIMIT ?", cid, limit)
 
     def wipe(self):
-        """Demo reset only."""
-        for t in ("events", "reviews", "outbox", "comments", "campaigns"):  # noqa: S608 (fixed names)
-            self.db.execute(f"DELETE FROM {t}")
+        """Clear this mode's database as one operation."""
+        self.db.execute("BEGIN IMMEDIATE")
+        try:
+            for t in ("events", "reviews", "outbox", "comments", "campaigns"):
+                self.db.execute(f"DELETE FROM {t}")
+            self.db.execute("COMMIT")
+        except BaseException:
+            self.db.execute("ROLLBACK")
+            raise
 
     def purge_older_than(self, days=30) -> int:
         """YouTube API policy III.E.4.c: delete stored API data after 30 days.

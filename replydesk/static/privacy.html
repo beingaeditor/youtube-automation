@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ReplyDesk privacy and terms</title>
+<main style="max-width:48rem;margin:3rem auto;padding:0 1rem;font:1rem/1.55 system-ui">
+<h1>ReplyDesk privacy and terms</h1>
+<p>Demo mode processes simulated comments on your computer. Live mode uses YouTube API Services.
+By using live mode you agree to the <a href="https://www.youtube.com/t/terms">YouTube Terms of Service</a>.
+Google handles sign-in under the <a href="https://policies.google.com/privacy">Google Privacy Policy</a>.</p>
+<h2>What the local app uses</h2>
+<p>ReplyDesk verifies channel and video ownership and reads top-level comments on the selected video.
+It stores channel, video, thread, comment and reply IDs, author information, text, decisions,
+drafts, and campaign activity in a local SQLite database. It uses those records to show reviews,
+identify repeated comments, and check whether a reply was delivered. Its OAuth token is stored in
+a separate local file. Public replies are sent to YouTube under the signed-in channel.
+The rule-based matcher runs locally.</p>
+<h2>Deletion and access</h2>
+<p>The operator's daily purge clears older viewer text and names after 30 days. Some identifiers
+and decisions remain until the live campaign data is erased. To erase the local live campaign and
+withdraw permission, stop the live dashboard and pollers and run <code>python -m replydesk revoke</code>.
+This erases the live campaign, including queued replies. Published comments remain on YouTube.
+You can also remove access in <a href="https://myaccount.google.com/permissions">Google account permissions</a>.
+After using Google settings, run the same local command to clear the stored data.</p>
+<p>For questions or deletion requests, contact the operator who provided this installation.
+The client must publish its own contact details and confirm its retention practices before deployment.</p>
+</main></html>

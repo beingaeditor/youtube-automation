@@ -72,13 +72,34 @@ class QuestionIntent(unittest.TestCase):
         self.assertEqual(d.reviews[0].kind, "question_unsupported")
         self.assertIn("broker", d.reviews[0].reason)
 
+    def test_related_question_with_different_fact_is_not_answered(self):
+        """Review finding: "end" must not be answered with the approved "start" time."""
+        for t in ["When does the worked example end?", "When does the worked example finish?",
+                  "How long is the worked example?", "Where does the worked example end?"]:
+            d = route(t, LONG)
+            self.assertEqual(d.reply_text, "", f"{t!r} was auto-answered: {d.reply_text!r}")
+            self.assertEqual(d.reviews[0].kind, "question_ambiguous")
+            self.assertIn("faq-example-start", d.reviews[0].reason)
+        self.assertIn("end", route("When does the worked example end?", LONG).reviews[0].reason)
+
+    def test_opposite_polarity_words_stay_distinct(self):
+        d = route("Is the worksheet paid?", LONG)
+        self.assertNotIn("Yes", d.reply_text)
+        self.assertEqual(d.sources[0]["id"], "faq-worksheet-free")   # matched the approved "Is the PDF paid?"
+
+    def test_combined_with_unsupported_fact_keeps_pdf_and_reviews_question(self):
+        d = route("GUIDE please, and when does the example end?", LONG)
+        self.assertEqual(d.outcome, "auto_reply+review")
+        self.assertNotIn("02:10", d.reply_text)
+        self.assertIn(URL, d.reply_text)
+
     def test_vague_question_goes_to_review(self):
         self.assertEqual(route("How?", LONG).reviews[0].kind, "question_ambiguous")
 
     def test_question_about_pdf_is_answered_not_delivered(self):
         d = route("Is the worksheet free?", LONG)
         self.assertEqual(d.question, "answered")
-        self.assertEqual(d.reply_text, "Yes, the Chart Worksheet is free to download.")
+        self.assertEqual(d.reply_text, "The Chart Worksheet is free to download.")
 
 
 class Combined(unittest.TestCase):

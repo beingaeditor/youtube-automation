@@ -32,12 +32,15 @@ CREATE TABLE IF NOT EXISTS campaigns (
   last_poll_status TEXT,
   next_poll_after TEXT,
   poll_lease_owner TEXT,
-  poll_lease_until TEXT
+  poll_lease_until TEXT,
+  scan_incomplete INTEGER NOT NULL DEFAULT 0,    -- 1 = gaps remain (see scan_gaps)
+  scan_gaps TEXT                                 -- JSON [{token, floor}]: unfinished walks to resume
 );
 CREATE TABLE IF NOT EXISTS comments (
   comment_id TEXT PRIMARY KEY,
   campaign_id INTEGER NOT NULL,
   thread_id TEXT NOT NULL,
+  video_id TEXT,                                 -- video the comment was posted on
   author_channel_id TEXT,
   author_name TEXT,
   text TEXT,
@@ -68,6 +71,8 @@ CREATE TABLE IF NOT EXISTS outbox (
   sent_via TEXT,                                 -- posted | reconciled
   created_at TEXT NOT NULL,
   sent_at TEXT,
+  config_hash TEXT,                              -- configuration that composed this text
+  video_id TEXT,                                 -- campaign video when queued
   UNIQUE(comment_id, purpose)
 );
 CREATE TABLE IF NOT EXISTS reviews (
@@ -78,6 +83,7 @@ CREATE TABLE IF NOT EXISTS reviews (
   clause TEXT,
   reason TEXT NOT NULL,
   draft_text TEXT,
+  video_id TEXT,                                 -- video of the comment under review
   status TEXT NOT NULL DEFAULT 'open',           -- open | replied | dismissed
   created_at TEXT NOT NULL,
   resolved_at TEXT,
@@ -114,6 +120,69 @@ class Store:
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.execute("PRAGMA busy_timeout=30000")
         self.db.executescript(SCHEMA)
+        self._migrate()
+
+    def _migrate(self):
+        """Add columns introduced after the first release to existing databases."""
+        for table, col, decl in (("campaigns", "scan_incomplete", "INTEGER NOT NULL DEFAULT 0"),
+                                 ("campaigns", "scan_gaps", "TEXT"),
+                                 ("comments", "video_id", "TEXT"), ("reviews", "video_id", "TEXT"),
+                                 ("outbox", "config_hash", "TEXT"), ("outbox", "video_id", "TEXT")):
+            cols = {r[1] for r in self.db.execute(f"PRAGMA table_info({table})")}
+            if col not in cols:
+                self.db.execute(f"ALTER TABLE {table} ADD COLUMN {col} {decl}")
+        self._backfill()
+
+    def _backfill(self):
+        """Recover the video and rule version of rows written before those columns existed,
+        and hold any queued reply whose origin still cannot be verified. Idempotent."""
+        self.db.execute("BEGIN IMMEDIATE")
+        try:
+            # Rule version of an automatic reply = the version that routed its comment.
+            self.db.execute(
+                "UPDATE outbox SET config_hash=(SELECT c.config_hash FROM comments c "
+                "WHERE c.comment_id=outbox.comment_id) WHERE config_hash IS NULL AND purpose='auto'")
+            # A comment's video, from the configuration version that routed it. The config hash
+            # covers the video ID, so a hash still on record (current or authorised) pins the video.
+            for camp in self.db.execute("SELECT id, config_hash, config_json, authorization_json "
+                                        "FROM campaigns").fetchall():
+                known = {}
+                try:
+                    known[camp["config_hash"]] = json.loads(camp["config_json"])["video_id"]
+                except (TypeError, ValueError, KeyError):
+                    pass
+                try:
+                    auth = json.loads(camp["authorization_json"] or "{}")
+                    if auth.get("config_hash") and auth.get("video", {}).get("id"):
+                        known[auth["config_hash"]] = auth["video"]["id"]
+                except (TypeError, ValueError, AttributeError):
+                    pass
+                for h, vid in known.items():
+                    self.db.execute("UPDATE comments SET video_id=? WHERE campaign_id=? AND video_id IS NULL "
+                                    "AND config_hash=?", (vid, camp["id"], h))
+            for table in ("outbox", "reviews"):
+                self.db.execute(f"UPDATE {table} SET video_id=(SELECT c.video_id FROM comments c "
+                                f"WHERE c.comment_id={table}.comment_id) WHERE video_id IS NULL")
+            # Still unverifiable and not yet sent: hold for the creator instead of guessing.
+            rows = self.db.execute(
+                "SELECT id, campaign_id, comment_id, text, status FROM outbox "
+                "WHERE status IN ('pending','unknown','sending') "
+                "AND (video_id IS NULL OR (purpose='auto' AND config_hash IS NULL))").fetchall()
+            for r in rows:
+                self.db.execute("UPDATE outbox SET status='held', lease_owner=NULL, lease_until=NULL, "
+                                "last_error='queued before upgrade; origin unverifiable' WHERE id=?", (r["id"],))
+                maybe = (" A send attempt timed out, so it may already be on YouTube: check the thread first."
+                         if r["status"] != "pending" else "")
+                self.db.execute(
+                    "INSERT OR IGNORE INTO reviews(campaign_id,comment_id,kind,clause,reason,draft_text,created_at) "
+                    "VALUES(?,?,?,?,?,?,?)",
+                    (r["campaign_id"], r["comment_id"], "unverified_reply", f"outbox {r['id']}",
+                     "This reply was queued before an upgrade and its video or rule version cannot be verified, "
+                     "so it was not sent." + maybe, r["text"], iso(utcnow())))
+            self.db.execute("COMMIT")
+        except Exception:
+            self.db.execute("ROLLBACK")
+            raise
 
     def close(self):
         self.db.close()
@@ -176,11 +245,17 @@ class Store:
     # ---- comments -------------------------------------------------------
     def insert_comment(self, cid, c: dict, status="new") -> bool:
         cur = self.db.execute(
-            "INSERT OR IGNORE INTO comments(comment_id,campaign_id,thread_id,author_channel_id,author_name,"
-            "text,published_at,can_reply,fetched_at,status) VALUES(?,?,?,?,?,?,?,?,?,?)",
-            (c["comment_id"], cid, c["thread_id"], c.get("author_channel_id"), c.get("author_name"),
-             c.get("text"), c["published_at"], 1 if c.get("can_reply", True) else 0, iso(utcnow()), status))
+            "INSERT OR IGNORE INTO comments(comment_id,campaign_id,thread_id,video_id,author_channel_id,"
+            "author_name,text,published_at,can_reply,fetched_at,status) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+            (c["comment_id"], cid, c["thread_id"], c.get("video_id"), c.get("author_channel_id"),
+             c.get("author_name"), c.get("text"), c["published_at"], 1 if c.get("can_reply", True) else 0,
+             iso(utcnow()), status))
         return cur.rowcount == 1
+
+    def newest_comment_time(self, cid) -> str | None:
+        """Newest stored publishedAt (all from the API, so one string format)."""
+        r = self.db.execute("SELECT MAX(published_at) FROM comments WHERE campaign_id=?", (cid,)).fetchone()
+        return r[0]
 
     def known_comment(self, comment_id) -> bool:
         return self.db.execute("SELECT 1 FROM comments WHERE comment_id=?", (comment_id,)).fetchone() is not None
@@ -189,12 +264,12 @@ class Store:
         return self._all("SELECT * FROM comments WHERE campaign_id=? AND status='new' ORDER BY published_at", cid)
 
     def save_decision(self, comment_id, outcome, decision: dict, config_hash,
-                      outbox_text=None, parent_id=None, outbox_status="pending", reviews=()):
+                      outbox_text=None, parent_id=None, outbox_status="pending", reviews=(), video_id=None):
         """Persist the decision, its outbox row and review items atomically."""
         now = iso(utcnow())
         self.db.execute("BEGIN IMMEDIATE")
         try:
-            row = self.db.execute("SELECT status, campaign_id FROM comments WHERE comment_id=?",
+            row = self.db.execute("SELECT status, campaign_id, video_id FROM comments WHERE comment_id=?",
                                   (comment_id,)).fetchone()
             if row is None or row["status"] != "new":   # another run already routed it
                 self.db.execute("ROLLBACK")
@@ -205,13 +280,15 @@ class Store:
                             (outcome, json.dumps(decision, ensure_ascii=False), config_hash, now, comment_id))
             if outbox_text:
                 self.db.execute(
-                    "INSERT OR IGNORE INTO outbox(campaign_id,comment_id,purpose,parent_id,text,status,created_at) "
-                    "VALUES(?,?,?,?,?,?,?)", (cid, comment_id, "auto", parent_id, outbox_text, outbox_status, now))
+                    "INSERT OR IGNORE INTO outbox(campaign_id,comment_id,purpose,parent_id,text,status,created_at,"
+                    "config_hash,video_id) VALUES(?,?,?,?,?,?,?,?,?)",
+                    (cid, comment_id, "auto", parent_id, outbox_text, outbox_status, now, config_hash, video_id))
             for r in reviews:
                 self.db.execute(
-                    "INSERT OR IGNORE INTO reviews(campaign_id,comment_id,kind,clause,reason,draft_text,created_at) "
-                    "VALUES(?,?,?,?,?,?,?)",
-                    (cid, comment_id, r["kind"], r.get("clause", ""), r["reason"], r.get("draft_text"), now))
+                    "INSERT OR IGNORE INTO reviews(campaign_id,comment_id,kind,clause,reason,draft_text,created_at,"
+                    "video_id) VALUES(?,?,?,?,?,?,?,?)",
+                    (cid, comment_id, r["kind"], r.get("clause", ""), r["reason"], r.get("draft_text"), now,
+                     row["video_id"]))
             self.db.execute("COMMIT")
             return True
         except Exception:
@@ -219,11 +296,31 @@ class Store:
             raise
 
     # ---- outbox ---------------------------------------------------------
-    def enqueue_reply(self, cid, comment_id, purpose, parent_id, text, status="pending") -> bool:
+    def enqueue_reply(self, cid, comment_id, purpose, parent_id, text, status="pending",
+                      config_hash=None, video_id=None) -> bool:
         cur = self.db.execute(
-            "INSERT OR IGNORE INTO outbox(campaign_id,comment_id,purpose,parent_id,text,status,created_at) "
-            "VALUES(?,?,?,?,?,?,?)", (cid, comment_id, purpose, parent_id, text, status, iso(utcnow())))
+            "INSERT OR IGNORE INTO outbox(campaign_id,comment_id,purpose,parent_id,text,status,created_at,"
+            "config_hash,video_id) VALUES(?,?,?,?,?,?,?,?,?)",
+            (cid, comment_id, purpose, parent_id, text, status, iso(utcnow()), config_hash, video_id))
         return cur.rowcount == 1
+
+    def comment(self, comment_id):
+        return self._one("SELECT * FROM comments WHERE comment_id=?", comment_id)
+
+    def rewrite_reply(self, outbox_id, text, config_hash):
+        """Replace a queued reply's text with one composed from the current configuration."""
+        self.db.execute("UPDATE outbox SET text=?, config_hash=? WHERE id=?", (text, config_hash, outbox_id))
+
+    def add_review(self, cid, comment_id, kind, reason, clause="", draft_text=None) -> bool:
+        cur = self.db.execute(
+            "INSERT OR IGNORE INTO reviews(campaign_id,comment_id,kind,clause,reason,draft_text,created_at,video_id) "
+            "VALUES(?,?,?,?,?,?,?,(SELECT video_id FROM comments WHERE comment_id=?))",
+            (cid, comment_id, kind, clause, reason, draft_text, iso(utcnow()), comment_id))
+        return cur.rowcount == 1
+
+    def set_scan_gaps(self, cid, gaps: list):
+        self.db.execute("UPDATE campaigns SET scan_gaps=?, scan_incomplete=? WHERE id=?",
+                        (json.dumps(gaps) if gaps else None, 1 if gaps else 0, cid))
 
     def sendable(self, cid):
         now = iso(utcnow())
@@ -300,7 +397,7 @@ class Store:
 
     def wipe(self):
         """Demo reset only."""
-        for t in ("events", "reviews", "outbox", "comments", "campaigns"):
+        for t in ("events", "reviews", "outbox", "comments", "campaigns"):  # noqa: S608 (fixed names)
             self.db.execute(f"DELETE FROM {t}")
 
     def purge_older_than(self, days=30) -> int:

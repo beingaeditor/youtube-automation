@@ -24,7 +24,7 @@ STOP = {
     "thank", "dear", "get", "have", "has", "had", "into", "kya", "hai", "wondering", "curious",
     "want", "wanted", "someone", "us", "they", "he", "she", "them", "also", "much", "many", "one",
     "timestamp", "time", "minute", "minutes", "min", "mins", "second", "seconds", "number", "show",
-    "shown", "see", "go", "goes", "come", "comes", "use", "uses", "used", "using", "need", "needed",
+    "shown", "see", "go", "goes", "come", "comes", "lesson", "tutorial", "clip", "use", "uses", "used", "using", "need", "needed",
 }
 SYNONYMS = {
     "begin": "start", "begins": "start", "beginning": "start", "started": "start", "starts": "start",
@@ -32,8 +32,9 @@ SYNONYMS = {
     "examples": "example", "demo": "example", "demonstration": "example", "walkthrough": "example",
     "illustration": "example", "sample": "example", "practical": "example",
     "worked": "work", "solved": "work",
-    "cost": "free", "price": "free", "paid": "free", "charge": "free", "charges": "free",
-    "fee": "free", "fees": "free", "pay": "free", "chargeable": "free",
+    # Cost words stay separate from "free": they ask opposite-polarity questions.
+    "price": "cost", "paid": "cost", "charge": "cost", "charges": "cost", "fee": "cost", "fees": "cost",
+    "pay": "cost", "chargeable": "cost", "costs": "cost",
     "pdf": "material", "worksheet": "material", "guide": "material", "sheet": "material",
     "handout": "material", "notes": "material",
     "app": "software", "tool": "software", "platform": "software", "program": "software",
@@ -89,43 +90,73 @@ class QuestionResult:
     candidates: list[str] = field(default_factory=list)
 
 
+def _viewer_words(clause: Clause, canon: set[str]) -> list[str]:
+    """The viewer's own words whose canonical term is in `canon` (for readable reasons)."""
+    words = [w for w in clause.tokens if content_terms([w]) and content_terms([w])[0] in canon]
+    return list(dict.fromkeys(words))
+
+
 def answer_clause(clause: Clause, knowledge: list[Knowledge]) -> QuestionResult:
+    """Answer only when one approved phrasing covers EVERY fact word in the question.
+
+    Shared topic words are not enough: "When does the worked example end?" shares
+    "worked example" with the approved "When does the worked example start?", but
+    "end" is not covered, so it goes to review instead of being answered "02:10".
+    """
     q = content_terms(clause.tokens)
     if not q:
         return QuestionResult(clause.text, "ambiguous",
                               reason="Question is too vague to match an approved answer.")
-    scored = []
+    qs = set(q)
+    scored = []      # (best score with all question terms covered, best score overall, uncovered, item)
     for item in knowledge:
-        refs = [item.question, *item.examples]
-        best = max((_score(q, content_terms(r)) for r in refs if r.strip()), default=0.0)
-        scored.append((best, item))
-    scored.sort(key=lambda s: s[0], reverse=True)
-    top_score, top = scored[0] if scored else (0.0, None)
+        full, best, uncovered = 0.0, 0.0, qs
+        for r in [item.question, *item.examples]:
+            terms = content_terms(r)
+            sc = _score(q, terms)
+            if not sc:
+                continue
+            missing = qs - set(terms)
+            if not missing:
+                full = max(full, sc)
+            if sc > best:
+                best, uncovered = sc, missing
+        scored.append((full, best, uncovered, item))
 
-    if top is None or top_score < CONSIDER_AT:
-        covered = set()
-        for _, item in scored:
-            for r in [item.question, *item.examples]:
-                covered |= set(content_terms(r))
-        # Report the viewer's own words, not the canonical stems.
-        missing = [w for w in clause.tokens
-                   if content_terms([w]) and content_terms([w])[0] not in covered]
-        missing = list(dict.fromkeys(missing)) or clause.tokens
-        return QuestionResult(
-            clause.text, "unsupported", score=round(top_score, 2),
-            reason=("No approved FAQ or note covers this question. Missing information about: "
-                    + ", ".join(missing) + ". Add an approved answer to automate it."))
-    if len(scored) > 1:
-        second_score, second = scored[1]
-        if second_score >= ANSWER_AT and top_score - second_score < TIE_MARGIN \
-                and second.answer.strip() != top.answer.strip():
-            return QuestionResult(
-                clause.text, "ambiguous", score=round(top_score, 2),
-                candidates=[top.id, second.id],
-                reason=f"Matches two approved answers equally ({top.id}, {second.id}); creator should choose.")
-    if top_score < ANSWER_AT:
-        return QuestionResult(
-            clause.text, "ambiguous", score=round(top_score, 2), candidates=[top.id],
-            reason=f"Partial match with {top.id} ({top_score:.2f}); not confident enough to post automatically.")
-    return QuestionResult(clause.text, "answered", top.id, top.kind, top.answer, round(top_score, 2),
-                          reason=f"Answered from {top.kind} “{top.question}” ({top.id}).")
+    # 1. Automatic answer: a phrasing that covers the whole question.
+    by_full = sorted(scored, key=lambda s: s[0], reverse=True)
+    if by_full and by_full[0][0] >= ANSWER_AT:
+        score, _, _, top = by_full[0]
+        if len(by_full) > 1:
+            s2, _, _, second = by_full[1]
+            if s2 >= ANSWER_AT and score - s2 < TIE_MARGIN and second.answer.strip() != top.answer.strip():
+                return QuestionResult(
+                    clause.text, "ambiguous", score=round(score, 2), candidates=[top.id, second.id],
+                    reason=f"Matches two approved answers equally ({top.id}, {second.id}); creator should choose.")
+        return QuestionResult(clause.text, "answered", top.id, top.kind, top.answer, round(score, 2),
+                              reason=f"Answered from {top.kind} “{top.question}” ({top.id}).")
+
+    # 2. Related but not covered: review, naming what the approved answer does not cover.
+    by_best = sorted(scored, key=lambda s: s[1], reverse=True)
+    if by_best and by_best[0][1] >= CONSIDER_AT:
+        _, score, uncovered, item = by_best[0]
+        if uncovered:
+            words = ", ".join(_viewer_words(clause, uncovered) or sorted(uncovered))
+            reason = (f"Related to {item.id} (“{item.question}”), but that approved answer does not "
+                      f"cover: {words}. Not posted automatically; add an approved answer for this question.")
+        else:
+            reason = f"Partial match with {item.id} ({score:.2f}); not confident enough to post automatically."
+        return QuestionResult(clause.text, "ambiguous", score=round(score, 2), candidates=[item.id],
+                              reason=reason)
+
+    # 3. Nothing approved is close.
+    covered = set()
+    for *_, item in scored:
+        for r in [item.question, *item.examples]:
+            covered |= set(content_terms(r))
+    missing = _viewer_words(clause, qs - covered) or clause.tokens
+    top_score = by_best[0][1] if by_best else 0.0
+    return QuestionResult(
+        clause.text, "unsupported", score=round(top_score, 2),
+        reason=("No approved FAQ or note covers this question. Missing information about: "
+                + ", ".join(missing) + ". Add an approved answer to automate it."))

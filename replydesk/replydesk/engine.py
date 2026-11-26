@@ -20,7 +20,7 @@ from .youtube import (AmbiguousSendError, PermanentError, QuotaExceeded, RateLim
 
 log = logging.getLogger("replydesk")
 
-MAX_PAGES_PER_POLL = 20
+MAX_PAGES_PER_POLL = 50          # 5,000 comments per poll; a capped scan stays incomplete
 MAX_SEND_ATTEMPTS = 5
 LIVE_HOLD_REASON = (
     "Live auto-send is held for creator approval. YouTube API Services Developer Policy III.I.2 "
@@ -68,45 +68,90 @@ class Engine:
 
     # ------------------------------------------------------------------
     def fetch(self, camp: dict, cfg: CampaignConfig) -> int:
-        """Page newest-first until we pass the campaign start or reach known comments."""
+        """Fetch new top-level comments without leaving holes.
+
+        Each poll runs a *head walk* from the newest page, stopping once it passes the
+        newest comment stored before this poll (or the campaign start). A walk cut short
+        by an error or by the page cap records a *gap*: its continuation page token plus
+        the timestamp ("floor") below which coverage is already complete. Gaps are saved
+        on the campaign, survive restarts, and are resumed on later polls until each
+        reaches its floor. Floors are timestamps rather than "a page of known comments",
+        so page tokens that shift as comments arrive cause re-reads, never skips. If
+        YouTube rejects a saved token, that gap is re-walked from the top to its floor.
+        Head walk and gap walks each get MAX_PAGES_PER_POLL pages per poll.
+        """
         start = parse_iso(camp["start_at"])
-        token, pages, new = None, 0, 0
-        try:
+        newest = self.store.newest_comment_time(self.cid)
+        head_floor = newest if newest and parse_iso(newest) > start else camp["start_at"]
+        walks = [{"token": None, "floor": head_floor, "head": True}]
+        walks += [{"token": g["token"], "floor": g["floor"], "head": False}
+                  for g in json.loads(camp["scan_gaps"] or "[]")]
+        budget = {True: MAX_PAGES_PER_POLL, False: MAX_PAGES_PER_POLL}
+        gaps, new, pages, error = [], 0, 0, None
+
+        for w in walks:
+            token, floor, head = w["token"], parse_iso(w["floor"]), w["head"]
+            if error:                                   # keep unvisited gaps for next time
+                if not head:
+                    gaps.append({"token": token, "floor": w["floor"]})
+                continue
+            retried = False
             while True:
-                resp = self.yt.list_threads(cfg.video_id, token, 100)
-                pages += 1
-                items = [parse_thread(i) for i in resp.get("items", [])]
-                reached_start = False
-                page_new = 0
-                for c in items:
-                    if parse_iso(c["published_at"]) < start:
-                        reached_start = True
+                if budget[head] <= 0:
+                    gaps.append({"token": token, "floor": w["floor"]})
+                    self.store.event(self.cid, "poll_truncated",
+                                     f"page cap reached; {'new' if head else 'older'} comments continue next poll")
+                    break
+                try:
+                    resp = self.yt.list_threads(cfg.video_id, token, 100)
+                except PermanentError as e:
+                    if token and not retried:
+                        # Saved continuation token rejected (e.g. expired): re-walk from the top.
+                        self.store.event(self.cid, "page_token_rejected", f"{e}; re-reading from the newest page")
+                        token, retried = None, True
                         continue
+                    error = e
+                    break
+                except YouTubeError as e:
+                    error = e
+                    if token or not head:
+                        gaps.append({"token": token, "floor": w["floor"]})
+                    break
+                budget[head] -= 1
+                pages += 1
+                passed = False
+                for c in (parse_thread(i) for i in resp.get("items", [])):
+                    t = parse_iso(c["published_at"])
+                    if t < start:
+                        passed = True
+                        continue
+                    if t < floor:
+                        passed = True                   # already covered; insert below is a no-op
+                    c["video_id"] = c.get("video_id") or cfg.video_id
                     own = c["author_channel_id"] == cfg.channel_id
-                    if self.store.insert_comment(self.cid, c, "ignored_own" if own else "new"):
-                        page_new += 1
-                        new += 0 if own else 1
+                    if self.store.insert_comment(self.cid, c, "ignored_own" if own else "new") and not own:
+                        new += 1
                 token = resp.get("nextPageToken")
-                all_known = items and page_new == 0
-                if reached_start or not token or all_known:
+                if passed or not token:
                     break
-                if pages >= MAX_PAGES_PER_POLL:
-                    self.store.event(self.cid, "poll_truncated", f"stopped after {pages} pages")
-                    break
-            self.store.set_poll_result(self.cid, f"ok: {new} new, {pages} page(s)")
-            if new:
-                self.store.event(self.cid, "poll", f"{new} new comment(s), {pages} page(s)")
-        except QuotaExceeded as e:
+
+        self.store.set_scan_gaps(self.cid, gaps)
+        left = f"; {len(gaps)} unfinished walk(s) continue next poll" if gaps else ""
+        if new:
+            self.store.event(self.cid, "poll", f"{new} new comment(s), {pages} page(s){left}")
+        if error is None:
+            self.store.set_poll_result(self.cid, f"ok: {new} new, {pages} page(s){left}")
+        elif isinstance(error, QuotaExceeded):
             until = iso(next_quota_reset(utcnow()))
             self.store.set_poll_result(self.cid, f"quota exceeded; paused polling until {until}", until)
-            self.store.event(self.cid, "quota_exceeded", str(e))
-        except (RateLimited, TransientError) as e:
+            self.store.event(self.cid, "quota_exceeded", str(error))
+        elif isinstance(error, (RateLimited, TransientError)):
             until = iso(utcnow() + timedelta(seconds=min(1800, cfg.poll_interval_s * 4)))
-            self.store.set_poll_result(self.cid, f"temporary error; retry after {until}", until)
-            self.store.event(self.cid, "poll_error", str(e))
-        except YouTubeError as e:
-            self.store.set_poll_result(self.cid, f"error: {e}")
-            self.store.event(self.cid, "poll_error", str(e))
+            self.store.set_poll_result(self.cid, f"temporary error; retry after {until}{left}", until)
+            self.store.event(self.cid, "poll_error", str(error))
+        else:
+            self.store.set_poll_result(self.cid, f"error: {error}{left}")
+            self.store.event(self.cid, "poll_error", str(error))
         return new
 
     # ------------------------------------------------------------------
@@ -116,7 +161,12 @@ class Engine:
             d = route(c["text"] or "", cfg)
             reviews = [{"kind": r.kind, "reason": r.reason, "clause": r.clause} for r in d.reviews]
             outbox_status = "pending"
-            if d.reply_text and not c["can_reply"]:
+            if d.reply_text and c["video_id"] and c["video_id"] != cfg.video_id:
+                reviews.append({"kind": "stale_reply", "reason": f"This comment is on video {c['video_id']}, not "
+                                f"the campaign's current video, so no automatic reply was queued.", "clause": "",
+                                "draft_text": d.reply_text})
+                reply = None
+            elif d.reply_text and not c["can_reply"]:
                 reviews.append({"kind": "cannot_reply", "reason": "YouTube reports replies are not allowed on "
                                 "this thread.", "clause": "", "draft_text": d.reply_text})
                 reply = None
@@ -127,7 +177,8 @@ class Engine:
                 reviews.append({"kind": "live_hold", "reason": LIVE_HOLD_REASON, "clause": "",
                                 "draft_text": reply})
             if self.store.save_decision(c["comment_id"], d.outcome, d.to_dict(), cfg.config_hash(),
-                                        reply, c["comment_id"], outbox_status, reviews):
+                                        reply, c["comment_id"], outbox_status, reviews,
+                                        video_id=c["video_id"] or cfg.video_id):
                 n += 1
         return n
 
@@ -169,6 +220,11 @@ class Engine:
                 self.store.event(self.cid, "reply_reconciled", f"outbox {outbox_id} -> {found}")
                 return "sent"
 
+        # The reply must still match the campaign's current video and rules.
+        stale = self._refresh_if_stale(prior)
+        if stale:
+            return stale
+
         if prior["attempts"] >= MAX_SEND_ATTEMPTS:
             self.store.release(outbox_id, "failed", "too many attempts")
             self._send_failed_review(prior, "Gave up after repeated send failures.")
@@ -197,6 +253,52 @@ class Engine:
         self.store.mark_sent(outbox_id, resp["id"], "posted")
         self.store.event(self.cid, "reply_posted", f"outbox {outbox_id} -> {resp['id']}")
         return "sent"
+
+    def _refresh_if_stale(self, row: dict) -> str | None:
+        """Hold or rebuild a reply composed under an older video or configuration.
+
+        Runs after the reconcile check (which looks for the old text, the one that
+        may already have been posted) and before any send. Mutates `row["text"]`
+        when the reply is rebuilt; returns "stale" when it must not be sent now.
+        """
+        camp = self.store.get_campaign(self.cid)
+        cfg = CampaignConfig.from_dict(json.loads(camp["config_json"]))
+        oid, h = row["id"], cfg.config_hash()
+        c = self.store.comment(row["comment_id"])
+        # The comment's own video is the ground truth for where this reply would appear.
+        origin = (c or {}).get("video_id") or row["video_id"]
+        if origin is None or (row["purpose"] == "auto" and not row["config_hash"]):
+            self.store.release(oid, "held", "origin unverifiable")
+            self.store.add_review(self.cid, row["comment_id"], "unverified_reply",
+                                  "The video or rule version behind this reply cannot be verified, so it was not "
+                                  "sent. Check it, then post it yourself or dismiss it.", f"outbox {oid}", row["text"])
+            self.store.event(self.cid, "reply_held_unverified", f"outbox {oid}")
+            return "stale"
+        if origin != cfg.video_id or (row["video_id"] and row["video_id"] != origin):
+            self.store.release(oid, "held", "campaign video changed")
+            self.store.add_review(self.cid, row["comment_id"], "stale_reply",
+                                  f"This reply belongs to a comment on video {origin}, but the campaign now runs "
+                                  f"on {cfg.video_id}, so it was not sent.", f"video {origin}", row["text"])
+            self.store.event(self.cid, "reply_held_stale", f"outbox {oid}: video changed")
+            return "stale"
+        if row["purpose"] != "auto" or row["config_hash"] == h:
+            return None
+        new_text = route(c["text"], cfg).reply_text if c and c["text"] else ""
+        if not new_text:
+            self.store.release(oid, "cancelled", "rules changed; reply no longer applies")
+            self.store.add_review(self.cid, row["comment_id"], "stale_reply",
+                                  "The rules changed after this reply was queued and no longer produce an "
+                                  "automatic reply, so it was not sent.", f"config {h}", row["text"])
+            self.store.event(self.cid, "reply_cancelled_stale", f"outbox {oid}")
+            return "stale"
+        self.store.rewrite_reply(oid, new_text, h)
+        if not self.auto_send:   # live hold: the creator approves the rebuilt text
+            self.store.release(oid, "held", "rebuilt under new rules; awaiting approval")
+            self.store.add_review(self.cid, row["comment_id"], "live_hold", LIVE_HOLD_REASON, f"config {h}", new_text)
+            return "stale"
+        row["text"], row["config_hash"] = new_text, h
+        self.store.event(self.cid, "reply_rebuilt", f"outbox {oid}: recomposed with config {h}")
+        return None
 
     def reconcile(self, row: dict) -> str | None:
         """Return the reply ID if our reply already exists in the thread."""

@@ -245,6 +245,10 @@ class SimYouTube:
             raise QuotaExceeded("HTTP 403 quotaExceeded (simulated)")
         if self._fault("transient_list"):
             raise TransientError("HTTP 503 backendError (simulated)")
+        if page_token and self._fault("transient_list_next_page"):
+            raise TransientError("HTTP 503 backendError on a later page (simulated)")
+        if page_token and self._fault("invalid_page_token"):
+            raise PermanentError("HTTP 400 invalidPageToken (simulated)")
         offset = int(page_token or 0)
         rows = self.db.execute(
             "SELECT * FROM comments WHERE video_id=? AND parent_id IS NULL ORDER BY seq DESC LIMIT ? OFFSET ?",

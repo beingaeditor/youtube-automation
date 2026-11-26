@@ -19,7 +19,7 @@ Python 3.10+, **standard library only** (no `pip install` needed). `pypdf`, if i
 cd "C:\Users\samee\Documents\ChatGPT\youtube automation\replydesk"
 ```
 
-Run the tests (38 tests, about 3 s):
+Run the tests (61 tests, about 8 s):
 
 ```powershell
 python -m unittest discover -s tests -v
@@ -138,20 +138,43 @@ To lift the hold after you resolve the question (for example with Google or coun
 
 | Concern | Implementation |
 |---|---|
-| **Polling** (interval, pagination, own-comment filter, start time, quota and backoff) | `replydesk/engine.py:70` `Engine.fetch`: pages `commentThreads.list` newest-first until it passes `start_at` or reaches a page of known comments. Errors at `engine.py:99-109`. Interval loop: `replydesk/server.py:20` `Poller`. API call: `replydesk/youtube.py:83` `LiveYouTube.list_threads` |
-| **Question answering** | `replydesk/answerer.py:92` `answer_clause`: canonical content terms (synonyms + stemming), F-score against each approved question and its phrasings, then answer (≥0.6), ambiguous, or unsupported with the missing words named. Clause splitting: `replydesk/textnorm.py:43` |
+| **Polling** (interval, pagination, gaps, own-comment filter, start time, quota and backoff) | `replydesk/engine.py:70` `Engine.fetch`: a head walk from the newest page stops once it passes the newest stored comment. A walk cut short by an error or the page cap records a gap (continuation token + timestamp floor). Every walk is saved as open before the first fetch, and each page's comments are committed in one transaction with that walk's new position (`Store.commit_page`), so a worker killed mid-scan leaves an exact record of what remains. Gaps survive restarts and are resumed until they reach their floor. A rejected token is re-walked from the top. Interval loop: `replydesk/server.py:20` `Poller`. API call: `replydesk/youtube.py:83` `LiveYouTube.list_threads` |
+| **Question answering** | `replydesk/answerer.py:99` `answer_clause`: canonical content terms (synonyms + stemming). It auto-answers only when one approved phrasing covers **every** fact word in the question (score ≥0.6). A related question with an uncovered word ("end" vs "start") goes to review, naming that word. Otherwise the question is unsupported, with the missing words named. Clause splitting: `replydesk/textnorm.py:43` |
 | **Trigger matching** | `replydesk/matcher.py:64` `classify_clause`: per clause and trigger, returns `problem` > `declined` > `request` > `mention`. Covers bare keyword plus fillers, configured phrases, request verbs and question-form requests. `match_pdf` at `matcher.py:103` |
 | **Combining intents into one reply** | `replydesk/router.py:50` `route`: both intents evaluated independently; resolved parts become one reply (answer first, then PDF instructions); unresolved parts become review items |
 | **PDF delivery** | `replydesk/router.py:21` `pdf_instructions` (long = `{url}`, Short = `{profile_label}`, no links). Config validation that Shorts wording has no URL: `replydesk/config.py`. Demo PDF: `replydesk/demo.py:71`. Served at `/files/…`, simulated profile page at `/demo/channel` (`server.py`) |
-| **Duplicate prevention** | `replydesk/store.py:38` comment ID primary key; `store.py:71` `UNIQUE(comment_id, purpose)` on the outbox; `store.py:191` `save_decision` only routes comments still `new` (atomic); `store.py:234` `claim` (BEGIN IMMEDIATE + lease; stale `sending` becomes `unknown`); `store.py:164` poll lease |
-| **Recheck before send, reconcile after timeout** | `replydesk/engine.py:145` `send_one`: status recheck at `engine.py:154`, then reconcile before any retry, then send. `engine.py:201` `reconcile` lists thread replies and matches the channel's reply by normalised text |
-| **Authorisation, start/pause/resume** | `replydesk/service.py:69` summary, `:116` start (hash + ownership check), `:134` pause, `:141` resume (re-auth if rules changed), `:49` config edits auto-pause |
+| **Duplicate prevention** | `replydesk/store.py:40` comment ID primary key; `store.py:76` `UNIQUE(comment_id, purpose)` on the outbox; `store.py:266` `save_decision` only routes comments still `new` (atomic); `store.py:331` `claim` (BEGIN IMMEDIATE + lease; stale `sending` becomes `unknown`); `store.py:233` poll lease |
+| **Recheck before send, reconcile after timeout, stale replies** | `replydesk/engine.py:196` `send_one`: status recheck at `engine.py:205`, then reconcile against the text that may already be live, then the stale check at `engine.py:224`, then send. `engine.py:257` `_refresh_if_stale`: a reply whose comment is on another video, or whose origin is unknown, is held for review. One composed under older rules is rebuilt from the current rules (cancelled with a review if they no longer apply; re-held for approval in live mode). `engine.py:303` `reconcile` |
+| **Authorisation, start/pause/resume, review replies** | `replydesk/service.py:70` summary; `:107` `_verify_ownership` (shared); `:122` start; `:140` pause; `:147` resume (re-auth and ownership re-check if rules changed; failure leaves it paused); `:174` `review_reply` refuses a reply unless the comment's video is the campaign's current, authorised video; `:50` config edits auto-pause |
 | **YouTube boundary** | `replydesk/youtube.py`: `LiveYouTube` (official API over HTTPS, error mapping at `:146`) and `SimYouTube` (`:166`, demo only, same JSON shapes, persistent, fault injection) |
 | **OAuth** | `replydesk/oauth.py:79` loopback + PKCE consent; `:124` refreshing token provider; `revoke` |
-| **Tests** | `tests/test_routing.py` (matching, answering, composition, Shorts), `tests/test_engine.py` (end-to-end, pagination, restarts, overlapping threads, timeouts, crash mid-send, quota, pause race, re-auth, live hold, retention, live error mapping) |
+| **Tests** | `tests/test_routing.py` (matching, answering, related-question and polarity cases, composition, Shorts); `tests/test_engine.py` (end-to-end, pagination, restarts, overlapping threads, timeouts, crash mid-send, quota, pause race, re-auth, first-round review regressions, live hold, retention, live error mapping); `tests/test_crash_recovery.py` (worker hard-killed after page one, fresh worker recovers all 102 comments); `tests/test_scan_upgrade_video.py` (page-cap continuation across restarts and arrivals, rejected tokens, upgrade of a populated original-schema database from `tests/fixtures/schema_d248a65.sql`, video binding) |
+
+### Review fixes (after commit d248a65)
+
+Four P1 findings from review are fixed. Each has a regression test that fails on the original code and passes now (`tests/test_engine.py` class `ReviewFindings`; `tests/test_routing.py` related-question tests).
+
+| Finding | Fix |
+|---|---|
+| Resume after changing the video skipped the ownership check | Start and Resume share `_verify_ownership`. A missing video, another channel's video, or an API error leaves the campaign paused with the new rules unauthorised. |
+| A queued reply could publish an obsolete PDF link | Each outbox row stores its `config_hash` and `video_id`. Before sending: a different video holds the reply for review; older rules rebuild it from the current rules, or cancel it with a review if it no longer applies. In live mode a rebuilt reply needs fresh approval. |
+| A failed poll could permanently skip comments | Superseded by the gap design in the second round (below). |
+| "When does the worked example end?" was answered "starts at 02:10" | Auto-answer requires one approved phrasing to cover every fact word in the question. Cost words (paid, price, fee) are no longer synonyms of "free". The demo answer no longer starts with "Yes", since it is approved for both "is it free" and "do I have to pay". |
+
+### Review fixes, second round
+
+Three more P1 findings are fixed. Their tests are in `tests/test_scan_upgrade_video.py`; on the original commit they fail the same ways the reviewer described.
+
+| Finding | Fix |
+|---|---|
+| A capped poll never reached the next page (polls imported 100, 0, 0 of 101) | Scans now persist their continuation as **gaps**: a page token plus the timestamp floor below which coverage is complete. Each poll runs a head walk (newest comments first) and then resumes gaps, each with its own page budget. Floors are timestamps, so page tokens shifting as comments arrive cause re-reads, not skips. Tested with a 1-page cap: the comment counts go 100, then 101, across worker restarts; with 150 arrivals mid-backlog, all 400 comments are stored. |
+| Replies queued before the upgrade could still publish an obsolete link | On open, the database migration recovers each queued reply's rule version (from the version that routed its comment) and video (that version's config hash covers the video ID). Rows that still cannot be verified are held with an `unverified_reply` review, and the send path holds any reply whose origin is unknown. Tested with a populated original-schema fixture, and once by hand on a database created by the original release: the queued GUIDE reply was recovered, and after the link changed, the new link was posted. |
+| A review from video A could post after switching to video B | Comments and reviews now record their own video. `review_reply` refuses unless that video is the campaign's current, authorised video, and stamps the reply with the comment's video, not the campaign's. The send path compares the comment's video with the current one and holds on mismatch. |
 
 ### Known limitations / next steps
 - Matching is deterministic and rule-based, which keeps it explainable and credential-free. Unusual phrasings go to review rather than being guessed. Adding phrasings in **Approved answers** is how the creator widens coverage.
+- The full-coverage rule is strict on purpose. A question with an extra meaningful word the approved phrasings lack goes to review, even when the answer would have been right.
+- A comment that appears late with an older timestamp (for example, held by YouTube and approved afterwards) can fall below the scan floor and be missed. Handling YouTube's held-for-review comments is not implemented.
 - One campaign per data directory. Multi-video campaigns and website scraping (the existing `definedge_*` files) are later phases.
 - Creator replies from the review queue are posted by the engine, so they also wait while the campaign is paused.
 - The live client has unit coverage for parsing and error mapping only. **No call to the real YouTube API has been made.**

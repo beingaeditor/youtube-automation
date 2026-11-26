@@ -32,7 +32,7 @@ def demo_config(base_url: str, video_type: str = "long", poll_interval_s: int = 
                       ["Where does the worked example begin?", "What timestamp is the example at?",
                        "Skip to the example - what time?"]),
             Knowledge("faq-worksheet-free", "faq", "Is the Chart Worksheet free?",
-                      "Yes, the Chart Worksheet is free to download.",
+                      "The Chart Worksheet is free to download.",
                       ["Do I have to pay for the worksheet?", "Is the PDF paid?"]),
             Knowledge("note-timeframe", "note", "Which timeframe is the sample chart?",
                       "The sample chart in this video uses daily candles.",

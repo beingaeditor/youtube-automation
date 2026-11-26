@@ -11,6 +11,7 @@ from .config import CampaignConfig, ConfigError
 from .engine import Engine
 from .router import pdf_instructions
 from .store import Store, iso, utcnow
+from .youtube import YouTubeError
 
 
 class ServiceError(Exception):
@@ -104,11 +105,16 @@ class Service:
         }
 
     def _verify_ownership(self, cfg: CampaignConfig):
-        me = self.yt.my_channel()
+        """The signed-in channel must be the configured channel and must own the video.
+        Used by Start and by every re-authorisation; any failure raises ServiceError."""
+        try:
+            me = self.yt.my_channel()
+            vid = self.yt.video(cfg.video_id)
+        except YouTubeError as e:
+            raise ServiceError(f"Could not verify the channel and video: {e}") from None
         if me["channel_id"] != cfg.channel_id:
             raise ServiceError(f"Signed-in channel {me['channel_id']} does not match the configured channel "
                                f"{cfg.channel_id}.")
-        vid = self.yt.video(cfg.video_id)
         if vid["channel_id"] != me["channel_id"]:
             raise ServiceError("That video is not owned by the signed-in channel.")
         return me, vid
@@ -145,6 +151,9 @@ class Service:
         if camp["authorized_hash"] != cfg.config_hash():
             if confirm_hash != cfg.config_hash():
                 raise ServiceError("Rules changed while paused. Review the authorisation and confirm to resume.")
+            # Same check as Start: a changed video or channel must still be owned. On failure the
+            # campaign stays paused and the new rules stay unauthorised.
+            self._verify_ownership(cfg)
             self.store.set_status(camp["id"], "paused", authorized_hash=cfg.config_hash(),
                                   authorized_at=iso(utcnow()),
                                   authorization_json=json.dumps(self.authorization_summary(), ensure_ascii=False))
@@ -170,12 +179,28 @@ class Service:
             raise ServiceError("Review item is not open.")
         if not text:
             raise ServiceError("Write a reply first.")
+        cfg, camp = self.config(), self.campaign()
+        # A public reply may only go out on the video the campaign is currently authorised for.
+        comment = self.store.comment(r["comment_id"]) or {}
+        origin = r.get("video_id") or comment.get("video_id")
+        try:
+            authorised = json.loads(camp["authorization_json"] or "{}").get("video", {}).get("id")
+        except ValueError:
+            authorised = None
+        if origin is None:
+            raise ServiceError("Cannot verify which video this comment is on. Reply on YouTube directly, "
+                               "or dismiss it.")
+        if origin != cfg.video_id or (authorised and origin != authorised):
+            raise ServiceError(f"This comment is on video {origin}, but the campaign is authorised for "
+                               f"{authorised or cfg.video_id}. Reply on YouTube directly, or dismiss it.")
         if r["kind"] == "live_hold":
+            # The creator approved this exact text under the current rules.
             self.store.db.execute(
-                "UPDATE outbox SET status='pending', text=? WHERE comment_id=? AND purpose='auto' AND status='held'",
-                (text, r["comment_id"]))
+                "UPDATE outbox SET status='pending', text=?, config_hash=? WHERE comment_id=? AND purpose='auto' "
+                "AND status='held'", (text, cfg.config_hash(), r["comment_id"]))
         else:
-            self.store.enqueue_reply(r["campaign_id"], r["comment_id"], f"review:{rid}", r["comment_id"], text)
+            self.store.enqueue_reply(r["campaign_id"], r["comment_id"], f"review:{rid}", r["comment_id"], text,
+                                     video_id=origin)
         self.store.resolve_review(rid, "replied")
         self.store.event(r["campaign_id"], "review_replied", f"review {rid}")
         return {"queued": True}

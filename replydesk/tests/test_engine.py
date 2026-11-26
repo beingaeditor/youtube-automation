@@ -81,7 +81,7 @@ class EndToEnd(Harness):
         self.assertEqual(calls(), 3)                     # 100 + 100 + 50
         self.comment("guide!")
         self.svc.cycle()
-        self.assertEqual(calls(), 5)                     # page 1 has 1 new; page 2 is all known -> stop
+        self.assertEqual(calls(), 4)                     # page 1 passes the newest stored comment -> stop
         self.assertEqual(len(self.sim.all_replies()), 1)
 
 
@@ -276,6 +276,131 @@ class Errors(Harness):
         self.assertIn("send_failed", [v["kind"] for v in self.svc.store.open_reviews(camp["id"])])
 
 
+class ReviewFindings(Harness):
+    """Regression tests for the four P1 review findings."""
+
+    def _queue(self, text="GUIDE"):
+        c = self.comment(text)
+        camp = self.svc.campaign()
+        eng = self.svc.engine()
+        eng.fetch(camp, self.svc.config())
+        eng.route_new(camp, self.svc.config())
+        return c
+
+    def _change(self, **fields):
+        d = self.svc.config().to_dict()
+        for k, v in fields.items():
+            if k.startswith("trigger_"):
+                d["triggers"][0][k[len("trigger_"):]] = v
+            else:
+                d[k] = v
+        self.svc.save_config(d)
+        return self.svc.authorization_summary()["config_hash"]
+
+    # P1: resume after changing the video must repeat the ownership check
+    def test_resume_with_changed_video_verifies_ownership(self):
+        self.start()
+        self.svc.pause()
+        new_hash = self._change(video_id="NO-SUCH-VIDEO")
+        with self.assertRaises(ServiceError):
+            self.svc.resume(new_hash)
+        camp = self.svc.campaign()
+        self.assertEqual(camp["status"], "paused")
+        self.assertNotEqual(camp["authorized_hash"], new_hash)
+
+    def test_resume_with_video_of_another_channel_refused(self):
+        self.sim.db.execute("INSERT INTO videos VALUES('OTHER-vid','Not ours','UCsomeoneElse')")
+        self.start()
+        self.svc.pause()
+        with self.assertRaises(ServiceError):
+            self.svc.resume(self._change(video_id="OTHER-vid"))
+        self.assertEqual(self.svc.campaign()["status"], "paused")
+
+    def test_resume_with_owned_new_video_succeeds(self):
+        self.sim.add_video("DEMO-vid-0002", "Second sample video")
+        self.start()
+        self.svc.pause()
+        self.svc.resume(self._change(video_id="DEMO-vid-0002"))
+        self.assertEqual(self.svc.campaign()["status"], "active")
+
+    # P1: a queued reply must not publish an obsolete PDF link
+    def test_queued_reply_rebuilt_with_new_destination(self):
+        self.start()
+        c = self._queue("GUIDE")
+        old_text = self.outbox(c)["text"]
+        self.svc.pause()
+        new_url = "http://127.0.0.1:8765/files/chart-worksheet-v2.pdf"
+        self.svc.resume(self._change(trigger_destination_url=new_url))
+        self.svc.cycle()
+        posted = self.sim.replies_to(c)
+        self.assertEqual(len(posted), 1)
+        self.assertIn(new_url, posted[0]["text"])
+        self.assertNotEqual(old_text, posted[0]["text"])
+
+    def test_queued_reply_cancelled_when_rules_no_longer_apply(self):
+        self.start()
+        c = self._queue("GUIDE")
+        self.svc.pause()
+        self.svc.resume(self._change(trigger_keywords=["WORKSHEET"], trigger_phrases=[], trigger_aliases=[],
+                                     trigger_pdf_name="Chart Sheet"))
+        self.svc.cycle()
+        self.assertEqual(self.sim.replies_to(c), [])
+        self.assertEqual(self.outbox(c)["status"], "cancelled")
+        self.assertIn("stale_reply", [v["kind"] for v in self.svc.store.open_reviews(self.svc.campaign()["id"])])
+
+    def test_queued_reply_held_when_video_changes(self):
+        self.sim.add_video("DEMO-vid-0002", "Second sample video")
+        self.start()
+        c = self._queue("GUIDE")
+        self.svc.pause()
+        self.svc.resume(self._change(video_id="DEMO-vid-0002"))
+        self.svc.cycle()
+        self.assertEqual(self.sim.replies_to(c), [])
+        self.assertEqual(self.outbox(c)["status"], "held")
+
+    def test_unknown_send_reconciled_against_old_text_before_rebuild(self):
+        """A reply that may already be live must be found by its old text, not re-sent with new text."""
+        self.start()
+        c = self.comment("GUIDE")
+        self.sim.inject_fault("timeout_after_insert")
+        self.svc.cycle()
+        self.assertEqual(self.outbox(c)["status"], "unknown")
+        self.svc.pause()
+        self.svc.resume(self._change(trigger_destination_url="http://127.0.0.1:8765/files/v2.pdf"))
+        self.svc.cycle()
+        self.assertEqual(self.outbox(c)["sent_via"], "reconciled")
+        self.assertEqual(len(self.sim.replies_to(c)), 1)
+
+    # P1: an interrupted poll must not permanently skip comments
+    def test_failed_second_page_does_not_skip_comments(self):
+        self.start()
+        oldest = self.comment("guide!")                 # newest-first: lands on page 2
+        for i in range(100):
+            self.comment(f"nice video {i}")
+        self.sim.inject_fault("transient_list_next_page")
+        self.svc.cycle()
+        self.assertEqual(self.svc.store._one("SELECT COUNT(*) n FROM comments")["n"], 100)
+        self.assertFalse(self.svc.store.known_comment(oldest))
+        self.assertEqual(self.svc.campaign()["scan_incomplete"], 1)
+        self.svc.store.db.execute("UPDATE campaigns SET next_poll_after=NULL")    # backoff elapsed
+        self.svc.cycle()
+        self.assertTrue(self.svc.store.known_comment(oldest))
+        self.assertEqual(len(self.sim.replies_to(oldest)), 1)
+        self.assertEqual(self.svc.campaign()["scan_incomplete"], 0)
+
+    def test_interrupted_scan_survives_restart(self):
+        self.start()
+        oldest = self.comment("send me the worksheet")
+        for i in range(150):
+            self.comment(f"thanks {i}")
+        self.sim.inject_fault("transient_list_next_page")
+        self.svc.cycle()
+        self.svc.store.db.execute("UPDATE campaigns SET next_poll_after=NULL")
+        self.svc.store.close()
+        self.new_service().cycle()                       # restart, then recover
+        self.assertEqual(len(self.sim.replies_to(oldest)), 1)
+
+
 class LiveHold(Harness):
     auto_send = False      # live-mode policy hold
 
@@ -290,6 +415,23 @@ class LiveHold(Harness):
         self.svc.review_reply(rv["id"], rv["draft_text"])
         self.svc.cycle()
         self.assertEqual(len(self.sim.replies_to(c)), 1)
+
+    def test_rules_change_after_approval_needs_new_approval(self):
+        self.start()
+        c = self.comment("guide!")
+        self.svc.cycle()
+        rv = [v for v in self.svc.store.open_reviews(self.svc.campaign()["id"]) if v["kind"] == "live_hold"][0]
+        self.svc.review_reply(rv["id"], rv["draft_text"])
+        self.svc.pause()
+        d = self.svc.config().to_dict()
+        d["triggers"][0]["destination_url"] = "http://127.0.0.1:8765/files/v2.pdf"
+        self.svc.save_config(d)
+        self.svc.resume(self.svc.authorization_summary()["config_hash"])
+        self.svc.cycle()
+        self.assertEqual(self.sim.all_replies(), [])           # nothing posted with unapproved text
+        self.assertEqual(self.outbox(c)["status"], "held")
+        holds = [v for v in self.svc.store.open_reviews(self.svc.campaign()["id"]) if v["kind"] == "live_hold"]
+        self.assertIn("v2.pdf", holds[0]["draft_text"])
 
 
 class Retention(Harness):

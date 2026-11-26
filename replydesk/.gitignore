@@ -1,0 +1,12 @@
+# Runtime data: demo, walkthrough and live databases (contain viewer comments)
+data/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+__pycache__/
+*.pyc
+
+# Credentials: never commit. The OAuth token defaults to ~/.replydesk/ (outside the repo).
+client_secret*.json
+*token*.json
+.env

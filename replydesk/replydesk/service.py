@@ -1,0 +1,214 @@
+"""Campaign lifecycle, authorisation summary and review actions.
+
+The dashboard and CLI call this; the engine does the per-cycle work.
+"""
+from __future__ import annotations
+
+import json
+import threading
+
+from .config import CampaignConfig, ConfigError
+from .engine import Engine
+from .router import pdf_instructions
+from .store import Store, iso, utcnow
+
+
+class ServiceError(Exception):
+    pass
+
+
+class Service:
+    def __init__(self, mode: str, db_path: str, yt_factory, auto_send: bool):
+        self.mode = mode
+        self.db_path = db_path
+        self._yt_factory = yt_factory      # callable -> YouTube client (one per thread)
+        self.auto_send = auto_send
+        self._local = threading.local()
+
+    # one SQLite connection + client per thread
+    @property
+    def store(self) -> Store:
+        if not hasattr(self._local, "store"):
+            self._local.store = Store(self.db_path)
+        return self._local.store
+
+    @property
+    def yt(self):
+        if not hasattr(self._local, "yt"):
+            self._local.yt = self._yt_factory()
+        return self._local.yt
+
+    def campaign(self) -> dict | None:
+        return self.store.get_campaign()
+
+    def config(self) -> CampaignConfig | None:
+        c = self.campaign()
+        return CampaignConfig.from_dict(json.loads(c["config_json"])) if c else None
+
+    # ---- configuration --------------------------------------------------
+    def save_config(self, data: dict) -> dict:
+        try:
+            cfg = CampaignConfig.from_dict(data)
+        except (ConfigError, TypeError, ValueError) as e:
+            raise ServiceError(str(e)) from None
+        camp = self.campaign()
+        blob = json.dumps(cfg.to_dict(), ensure_ascii=False)
+        if camp is None:
+            self.store.create_campaign(self.mode, blob, cfg.config_hash())
+            return {"saved": True}
+        changed = cfg.config_hash() != camp["config_hash"]
+        self.store.update_config(camp["id"], blob, cfg.config_hash())
+        if changed and camp["status"] == "active":
+            # New rules have not been authorised: stop sending until the creator re-confirms.
+            self.store.set_status(camp["id"], "paused")
+            self.store.event(camp["id"], "paused", "configuration changed; re-authorise to resume")
+            return {"saved": True, "paused": True}
+        return {"saved": True}
+
+    # ---- authorisation --------------------------------------------------
+    def authorization_summary(self) -> dict:
+        cfg = self.config()
+        camp = self.campaign()
+        if not cfg:
+            return {}
+        samples = []
+        for t in cfg.triggers:
+            samples.append({
+                "trigger": t.id, "pdf_name": t.pdf_name,
+                "active_type": cfg.video_type,
+                "long": pdf_instructions(t, "long") if t.destination_url else None,
+                "short": pdf_instructions(t, "short") if t.profile_label else None,
+            })
+        return {
+            "mode": self.mode,
+            "channel": {"id": cfg.channel_id, "title": cfg.channel_title},
+            "video": {"id": cfg.video_id, "title": cfg.video_title, "type": cfg.video_type},
+            "start_at": cfg.start_at or "when you press Start",
+            "poll_interval_s": cfg.poll_interval_s,
+            "auto_send": self.auto_send,
+            "answers": [{"id": k.id, "kind": k.kind, "question": k.question, "answer": k.answer}
+                        for k in cfg.knowledge],
+            "triggers": [{"id": t.id, "pdf_name": t.pdf_name, "keywords": t.keywords, "phrases": t.phrases,
+                          "destination": (f"Channel profile link “{t.profile_label}”"
+                                          if cfg.video_type == "short" else t.destination_url)}
+                         for t in cfg.triggers],
+            "sample_replies": samples,
+            "statement": (
+                f"I authorise ReplyDesk to read new top-level comments on “{cfg.video_title}” and "
+                f"{'post' if self.auto_send else 'prepare'} public replies as “{cfg.channel_title}”, "
+                "using only the approved answers and PDF reply wording listed here."
+                + ("" if self.auto_send else " Each reply waits for my approval before it is posted.")),
+            "config_hash": cfg.config_hash(),
+            "authorized": bool(camp and camp["authorized_hash"] == cfg.config_hash()),
+            "authorized_at": camp and camp["authorized_at"],
+        }
+
+    def _verify_ownership(self, cfg: CampaignConfig):
+        me = self.yt.my_channel()
+        if me["channel_id"] != cfg.channel_id:
+            raise ServiceError(f"Signed-in channel {me['channel_id']} does not match the configured channel "
+                               f"{cfg.channel_id}.")
+        vid = self.yt.video(cfg.video_id)
+        if vid["channel_id"] != me["channel_id"]:
+            raise ServiceError("That video is not owned by the signed-in channel.")
+        return me, vid
+
+    def start(self, confirm_hash: str) -> dict:
+        camp, cfg = self.campaign(), self.config()
+        if not camp:
+            raise ServiceError("Save a configuration first.")
+        if camp["status"] == "active":
+            return {"status": "active"}
+        if confirm_hash != cfg.config_hash():
+            raise ServiceError("The configuration changed since you reviewed it. Review and confirm again.")
+        self._verify_ownership(cfg)
+        start_at = cfg.start_at or iso(utcnow())
+        auth = self.authorization_summary()
+        self.store.set_status(camp["id"], "active", start_at=camp["start_at"] or start_at,
+                              authorized_hash=cfg.config_hash(), authorized_at=iso(utcnow()),
+                              authorization_json=json.dumps(auth, ensure_ascii=False), next_poll_after=None)
+        self.store.event(camp["id"], "started", f"authorised config {cfg.config_hash()}; "
+                                                f"processing comments from {camp['start_at'] or start_at}")
+        return {"status": "active", "start_at": camp["start_at"] or start_at}
+
+    def pause(self) -> dict:
+        camp = self.campaign()
+        if camp and camp["status"] == "active":
+            self.store.set_status(camp["id"], "paused")
+            self.store.event(camp["id"], "paused", "paused by creator")
+        return {"status": "paused"}
+
+    def resume(self, confirm_hash: str | None = None) -> dict:
+        camp, cfg = self.campaign(), self.config()
+        if not camp or camp["status"] != "paused":
+            raise ServiceError("Only a paused campaign can be resumed.")
+        if camp["authorized_hash"] != cfg.config_hash():
+            if confirm_hash != cfg.config_hash():
+                raise ServiceError("Rules changed while paused. Review the authorisation and confirm to resume.")
+            self.store.set_status(camp["id"], "paused", authorized_hash=cfg.config_hash(),
+                                  authorized_at=iso(utcnow()),
+                                  authorization_json=json.dumps(self.authorization_summary(), ensure_ascii=False))
+        self.store.set_status(camp["id"], "active")
+        self.store.event(camp["id"], "resumed", "resumed by creator")
+        return {"status": "active"}
+
+    # ---- engine ---------------------------------------------------------
+    def engine(self, **kw) -> Engine:
+        return Engine(self.store, self.yt, self.campaign()["id"], self.auto_send, **kw)
+
+    def cycle(self) -> dict:
+        if not self.campaign():
+            return {"skipped": "no campaign"}
+        return self.engine().cycle()
+
+    # ---- review queue ---------------------------------------------------
+    def review_reply(self, rid: int, text: str) -> dict:
+        """Creator approves/writes a reply for a review item. Sent by the engine (respects pause)."""
+        text = (text or "").strip()
+        r = self.store.get_review(rid)
+        if not r or r["status"] != "open":
+            raise ServiceError("Review item is not open.")
+        if not text:
+            raise ServiceError("Write a reply first.")
+        if r["kind"] == "live_hold":
+            self.store.db.execute(
+                "UPDATE outbox SET status='pending', text=? WHERE comment_id=? AND purpose='auto' AND status='held'",
+                (text, r["comment_id"]))
+        else:
+            self.store.enqueue_reply(r["campaign_id"], r["comment_id"], f"review:{rid}", r["comment_id"], text)
+        self.store.resolve_review(rid, "replied")
+        self.store.event(r["campaign_id"], "review_replied", f"review {rid}")
+        return {"queued": True}
+
+    def review_dismiss(self, rid: int) -> dict:
+        r = self.store.get_review(rid)
+        if not r or r["status"] != "open":
+            raise ServiceError("Review item is not open.")
+        if r["kind"] == "live_hold":
+            self.store.db.execute("UPDATE outbox SET status='cancelled' WHERE comment_id=? AND purpose='auto' "
+                                  "AND status='held'", (r["comment_id"],))
+        self.store.resolve_review(rid, "dismissed")
+        self.store.event(r["campaign_id"], "review_dismissed", f"review {rid}")
+        return {"dismissed": True}
+
+    # ---- reporting ------------------------------------------------------
+    def state(self) -> dict:
+        camp = self.campaign()
+        if not camp:
+            return {"mode": self.mode, "campaign": None}
+        cid = camp["id"]
+        counts = {r["status"]: r["n"] for r in self.store._all(
+            "SELECT status, COUNT(*) n FROM outbox WHERE campaign_id=? GROUP BY status", cid)}
+        return {
+            "mode": self.mode,
+            "auto_send": self.auto_send,
+            "campaign": {k: camp[k] for k in ("id", "status", "start_at", "authorized_at", "last_poll_at",
+                                              "last_poll_status", "next_poll_after", "config_hash",
+                                              "authorized_hash")},
+            "config": json.loads(camp["config_json"]),
+            "authorization": self.authorization_summary(),
+            "outbox_counts": counts,
+            "reviews": self.store.open_reviews(cid),
+            "activity": self.store.activity(cid),
+            "events": self.store.events(cid),
+        }

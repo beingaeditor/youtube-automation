@@ -1,0 +1,306 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ReplyDesk</title>
+<style>
+:root{--ink:#193d31;--text:#22382e;--muted:#56675c;--line:#d5ddd3;--paper:#fff;--bg:#f6f7f2;--acid:#dbe98a;--rail:#19382d;--ok:#3f7a52;--warn:#a8741f;--bad:#a33b2f;--info:#46607f}
+*{box-sizing:border-box}[hidden]{display:none!important}body{margin:0;font:15px/1.5 "Segoe UI",system-ui,sans-serif;color:var(--text);background:var(--bg)}
+button,input,textarea,select{font:inherit;color:inherit}button{cursor:pointer}
+.rail{position:fixed;inset:0 auto 0 0;width:220px;background:var(--rail);color:#eef3ea;padding:28px 16px;display:flex;flex-direction:column;gap:4px}
+.brand{font-weight:700;font-size:22px;letter-spacing:-.03em;padding:0 10px 22px}
+.brand small{display:block;font-weight:400;font-size:12px;color:#b9cbbd;letter-spacing:0}
+.rail button{all:unset;cursor:pointer;padding:10px 12px;border-radius:6px;color:#d4e1d6;font-weight:550;display:flex;justify-content:space-between}
+.rail button:hover{background:#2b493c}.rail button[aria-current]{background:#daeaab;color:#203a2e}
+.rail .foot{margin-top:auto;font-size:12.5px;color:#c3d3c7;padding:12px 10px 0;border-top:1px solid #45604f}
+.count{font-size:12px;background:#ffffff22;border-radius:10px;padding:0 7px}
+main{margin-left:220px;padding:22px clamp(16px,4vw,56px) 60px;max-width:1280px}
+header{display:flex;flex-wrap:wrap;gap:12px;align-items:center;padding-bottom:16px;border-bottom:1px solid var(--line)}
+header h1{font:600 20px/1.2 Georgia,serif;margin:0 auto 0 0;color:var(--ink)}
+.pill{font-size:12px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;padding:4px 10px;border-radius:20px;background:#e7ece5;color:var(--muted)}
+.pill.active{background:#d9efd8;color:var(--ok)}.pill.paused{background:#f6e8cf;color:var(--warn)}.pill.demo{background:#e3e9f4;color:var(--info)}.pill.live{background:#f6dad5;color:var(--bad)}
+.btn{border:1px solid #aebdaf;background:#fff;border-radius:6px;padding:8px 14px;font-weight:600}
+.btn.primary{background:#244b39;border-color:#244b39;color:#fff}.btn.warn{background:#fff6e5;border-color:#d8b675}
+.btn:disabled{opacity:.5;cursor:default}
+section{margin-top:24px}section[hidden]{display:none}
+h2{font:600 24px/1.2 Georgia,serif;color:var(--ink);margin:0 0 6px}.lead{color:var(--muted);margin:0 0 18px}
+.panel{background:var(--paper);border:1px solid var(--line);border-radius:10px;padding:18px 20px;margin-bottom:14px}
+.grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:14px}
+label{display:block;font-weight:600;font-size:13.5px;margin:10px 0 4px}label small{font-weight:400;color:var(--muted)}
+input:not([type=checkbox]):not([type=radio]),textarea,select{width:100%;background:#fafbf8;border:1px solid #b5c3b6;border-radius:6px;padding:8px 10px}
+textarea{resize:vertical;min-height:60px}
+.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.kv{display:grid;grid-template-columns:max-content 1fr;gap:4px 14px}.kv dt{color:var(--muted)}.kv dd{margin:0;overflow-wrap:anywhere}
+.quote{border-left:3px solid var(--acid);background:#fbfcf6;padding:8px 12px;white-space:pre-wrap;margin:6px 0;border-radius:0 6px 6px 0;overflow-wrap:anywhere}
+.tag{display:inline-block;font-size:11.5px;font-weight:700;padding:2px 8px;border-radius:10px;margin:2px 4px 2px 0;background:#eef1ec;color:var(--muted)}
+.tag.ok{background:#dcefdc;color:var(--ok)}.tag.warn{background:#f7ead2;color:var(--warn)}.tag.info{background:#e3e9f4;color:var(--info)}.tag.bad{background:#f6dad5;color:var(--bad)}
+.item{border:1px solid var(--line);border-radius:8px;padding:12px 14px;margin-bottom:10px;background:#fff}
+.item .meta{font-size:12.5px;color:var(--muted)}.item .text{font-size:16px;margin:4px 0 6px}
+.reason{font-size:13.5px;color:var(--muted)}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}.chips button{border:1px solid var(--line);background:#fafbf8;border-radius:5px;padding:4px 9px;font-size:13px}
+.notice{position:fixed;right:16px;bottom:16px;max-width:420px;background:#203a2e;color:#fff;padding:10px 14px;border-radius:8px;box-shadow:0 4px 16px #0003}
+.notice.err{background:var(--bad)}
+.ev{font:12.5px/1.6 Consolas,monospace;color:var(--muted);max-height:260px;overflow:auto}
+.empty{color:var(--muted);border:1px dashed #b8c6b9;border-radius:8px;padding:14px}
+.rowcard{border:1px solid var(--line);border-radius:8px;padding:10px 12px;margin:8px 0;background:#fcfdfb}
+.right{margin-left:auto}
+@media(max-width:820px){.rail{position:static;width:auto;flex-direction:row;flex-wrap:wrap;padding:12px}.brand{width:100%;padding-bottom:8px}.rail .foot{display:none}main{margin-left:0}}
+</style>
+</head>
+<body>
+<nav class="rail" aria-label="Sections">
+  <div class="brand">ReplyDesk<small>YouTube comment automation</small></div>
+  <button data-page="campaign" aria-current="page">Campaign</button>
+  <button data-page="setup">Video &amp; schedule</button>
+  <button data-page="answers">Approved answers</button>
+  <button data-page="triggers">PDF triggers</button>
+  <button data-page="activity">Activity <span class="count" id="nActivity">0</span></button>
+  <button data-page="review">Review queue <span class="count" id="nReview">0</span></button>
+  <button data-page="demo" id="navDemo">Demo console</button>
+  <div class="foot" id="foot"></div>
+</nav>
+<main>
+<header>
+  <h1 id="title">ReplyDesk</h1>
+  <span class="pill" id="modePill"></span>
+  <span class="pill" id="statusPill"></span>
+  <button class="btn" id="pollBtn" title="Run one poll cycle now">Poll now</button>
+  <button class="btn warn" id="pauseBtn">Pause</button>
+  <button class="btn primary" id="resumeBtn">Resume</button>
+</header>
+
+<section id="campaign">
+  <h2>Authorise &amp; run</h2>
+  <p class="lead">Review what this campaign will do publicly, then start it. While active, new comments are handled without clicking Approve. Only exceptions reach the review queue.</p>
+  <div class="grid2">
+    <div class="panel"><h3>What you are authorising</h3><dl class="kv" id="authKv"></dl></div>
+    <div class="panel"><h3>Status</h3><dl class="kv" id="statusKv"></dl></div>
+  </div>
+  <div class="panel"><h3>Rules</h3><div id="authRules"></div></div>
+  <div class="panel"><h3>Public replies you are authorising</h3><div id="authSamples"></div></div>
+  <div class="panel">
+    <p id="authStatement" style="font-weight:600"></p>
+    <label class="row" style="font-weight:500"><input type="checkbox" id="authCheck"> I have reviewed the channel, video, rules and reply wording above.</label>
+    <div class="row" style="margin-top:12px"><button class="btn primary" id="startBtn">Start campaign</button><span class="reason" id="authNote"></span></div>
+  </div>
+</section>
+
+<section id="setup" hidden>
+  <h2>Video &amp; schedule</h2>
+  <p class="lead">One creator-owned video per campaign. Starting verifies, through the API, that the signed-in channel owns the video.</p>
+  <div class="panel grid2">
+    <div><label>Channel ID</label><input id="f_channel_id"><label>Channel name</label><input id="f_channel_title"></div>
+    <div><label>Video ID</label><input id="f_video_id"><label>Video title</label><input id="f_video_title"></div>
+    <div><label>Video type</label>
+      <label class="row" style="font-weight:500"><input type="radio" name="vtype" value="long"> Long-form (reply with download link)</label>
+      <label class="row" style="font-weight:500"><input type="radio" name="vtype" value="short"> Short (point to channel-profile link)</label></div>
+    <div><label>Process comments from <small>(blank = the moment you press Start)</small></label><input id="f_start_at" type="datetime-local">
+      <label>Poll interval (seconds) <small>15-3600</small></label><input id="f_poll" type="number" min="15" max="3600"></div>
+  </div>
+  <button class="btn primary save">Save configuration</button>
+</section>
+
+<section id="answers" hidden>
+  <h2>Approved answers</h2>
+  <p class="lead">Questions are answered only from these, word for word. Add the ways viewers usually phrase each question. Anything unmatched goes to review with the missing information named.</p>
+  <div id="kList"></div>
+  <div class="row"><button class="btn" id="addFaq">+ FAQ</button><button class="btn" id="addNote">+ Video note</button><button class="btn primary save right">Save configuration</button></div>
+</section>
+
+<section id="triggers" hidden>
+  <h2>PDF triggers</h2>
+  <p class="lead">Placeholders: {pdf_name}, {url} (long-form only), {profile_label} (Shorts). Shorts replies cannot contain links. They name the exact profile-link label instead.</p>
+  <div id="tList"></div>
+  <div class="row"><button class="btn" id="addTrig">+ Trigger</button><button class="btn primary save right">Save configuration</button></div>
+</section>
+
+<section id="activity" hidden>
+  <h2>Activity</h2>
+  <p class="lead">Each comment shows the decision, its source, and only what the system observed (for example "reply posted"). A posted link does not mean the viewer downloaded anything.</p>
+  <div id="actList"></div>
+  <div class="panel"><h3>Event log</h3><div class="ev" id="events"></div></div>
+</section>
+
+<section id="review" hidden>
+  <h2>Review queue</h2>
+  <p class="lead">Exceptions only: unsupported or ambiguous questions, reported PDF problems, failed sends, and (in live mode) replies held for approval.</p>
+  <div id="revList"></div>
+</section>
+
+<section id="demo" hidden>
+  <h2>Demo console</h2>
+  <p class="lead">Simulated YouTube. Comments are injected into the local simulator, and the engine finds them by polling, exactly as it would on YouTube.</p>
+  <div class="panel">
+    <label>Viewer comment</label><textarea id="dText" rows="2"></textarea>
+    <div class="chips" id="chips"></div>
+    <div class="row"><input id="dAuthor" placeholder="Viewer name" style="max-width:220px"><label class="row" style="margin:0;font-weight:500"><input type="checkbox" id="dOwn"> post as the channel</label>
+      <button class="btn primary" id="dSend">Add comment</button><button class="btn" id="dSendPoll">Add &amp; poll now</button></div>
+  </div>
+  <div class="grid2">
+    <div class="panel"><h3>Viewer destinations</h3><p id="dLinks"></p></div>
+    <div class="panel"><h3>Fault injection</h3>
+      <div class="row"><button class="btn" data-fault="quota_list">Quota error on next poll</button><button class="btn" data-fault="timeout_after_insert">Timeout after next send succeeds</button></div>
+      <p class="reason">Simulated quota used: <span id="dQuota">0</span> units</p></div>
+  </div>
+  <div class="panel"><h3>Reset demo</h3><div class="row"><button class="btn" data-reset="long">Reset as long-form video</button><button class="btn" data-reset="short">Reset as Short</button></div></div>
+</section>
+</main>
+<div class="notice" id="notice" hidden role="status"></div>
+
+<script>
+"use strict";
+const $ = s => document.querySelector(s), $$ = s => [...document.querySelectorAll(s)];
+let S = null, draft = null, dirty = false;
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+function note(msg, err){const n=$("#notice");n.textContent=msg;n.className="notice"+(err?" err":"");n.hidden=false;clearTimeout(note.t);note.t=setTimeout(()=>n.hidden=true,4500);}
+async function api(path, body){
+  const r = await fetch(path, body===undefined?{}:{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
+  const j = await r.json().catch(()=>({error:"bad response"}));
+  if(!r.ok) throw new Error(j.error||r.statusText); return j;
+}
+function page(name){ $$("main>section").forEach(s=>s.hidden=s.id!==name); $$(".rail [data-page]").forEach(b=>b.dataset.page===name?b.setAttribute("aria-current","page"):b.removeAttribute("aria-current")); }
+$$(".rail [data-page]").forEach(b=>b.onclick=()=>page(b.dataset.page));
+
+// ---------- config editor ----------
+const lines = s => (s||"").split("\n").map(x=>x.trim()).filter(Boolean);
+const commas = s => (s||"").split(",").map(x=>x.trim()).filter(Boolean);
+function fillConfig(){
+  const c = draft;
+  ["channel_id","channel_title","video_id","video_title"].forEach(k=>$("#f_"+k).value=c[k]||"");
+  $$("input[name=vtype]").forEach(r=>r.checked=r.value===c.video_type);
+  $("#f_start_at").value = c.start_at ? c.start_at.replace("Z","").slice(0,16) : "";
+  $("#f_poll").value = c.poll_interval_s;
+  $("#kList").innerHTML = c.knowledge.map((k,i)=>`<div class="panel" data-k="${i}">
+    <div class="row"><span class="tag ${k.kind==="faq"?"info":""}">${k.kind==="faq"?"FAQ":"Video note"}</span><input data-f="id" value="${esc(k.id)}" style="max-width:240px" aria-label="ID"><button class="btn right" data-del-k="${i}">Remove</button></div>
+    <div class="grid2"><div><label>${k.kind==="faq"?"Question":"Note title / question it answers"}</label><input data-f="question" value="${esc(k.question)}">
+    <label>Other phrasings <small>(one per line)</small></label><textarea data-f="examples">${esc(k.examples.join("\n"))}</textarea></div>
+    <div><label>Approved answer <small>(posted exactly as written)</small></label><textarea data-f="answer" rows="4">${esc(k.answer)}</textarea></div></div></div>`).join("") || `<p class="empty">No approved answers yet.</p>`;
+  $("#tList").innerHTML = c.triggers.map((t,i)=>`<div class="panel" data-t="${i}">
+    <div class="row"><span class="tag ok">PDF</span><input data-f="id" value="${esc(t.id)}" style="max-width:240px" aria-label="ID"><button class="btn right" data-del-t="${i}">Remove</button></div>
+    <div class="grid2"><div><label>PDF name</label><input data-f="pdf_name" value="${esc(t.pdf_name)}">
+      <label>Trigger words <small>(comma-separated, any case)</small></label><input data-f="keywords" value="${esc(t.keywords.join(", "))}">
+      <label>Request phrases <small>(one per line)</small></label><textarea data-f="phrases">${esc(t.phrases.join("\n"))}</textarea>
+      <label>Other names for this PDF <small>(comma-separated)</small></label><input data-f="aliases" value="${esc(t.aliases.join(", "))}"></div>
+    <div><label>Download link <small>(long-form)</small></label><input data-f="destination_url" value="${esc(t.destination_url)}">
+      <label>Reply wording, long-form</label><textarea data-f="reply_long">${esc(t.reply_long)}</textarea>
+      <label>Exact profile-link label <small>(Shorts)</small></label><input data-f="profile_label" value="${esc(t.profile_label)}">
+      <label>Reply wording, Short</label><textarea data-f="reply_short">${esc(t.reply_short)}</textarea></div></div></div>`).join("") || `<p class="empty">No triggers yet.</p>`;
+}
+function readConfig(){
+  const c = structuredClone(draft);
+  ["channel_id","channel_title","video_id","video_title"].forEach(k=>c[k]=$("#f_"+k).value.trim());
+  c.video_type = ($$("input[name=vtype]").find(r=>r.checked)||{}).value||"long";
+  const sa = $("#f_start_at").value; c.start_at = sa ? new Date(sa).toISOString().replace(/\.\d+Z$/,"Z") : "";
+  c.poll_interval_s = parseInt($("#f_poll").value||"60",10);
+  c.knowledge = $$("[data-k]").map((el,i)=>({id:el.querySelector("[data-f=id]").value.trim(), kind:draft.knowledge[i].kind,
+    question:el.querySelector("[data-f=question]").value.trim(), answer:el.querySelector("[data-f=answer]").value.trim(), examples:lines(el.querySelector("[data-f=examples]").value)}));
+  c.triggers = $$("[data-t]").map(el=>{const g=f=>el.querySelector(`[data-f=${f}]`).value; return {id:g("id").trim(),pdf_name:g("pdf_name").trim(),keywords:commas(g("keywords")),phrases:lines(g("phrases")),aliases:commas(g("aliases")),destination_url:g("destination_url").trim(),profile_label:g("profile_label").trim(),reply_long:g("reply_long").trim(),reply_short:g("reply_short").trim()};});
+  return c;
+}
+document.addEventListener("input", e=>{ if(e.target.closest("#setup,#answers,#triggers")) dirty=true; });
+document.addEventListener("change", e=>{ if(e.target.closest("#setup,#answers,#triggers")) dirty=true; });
+$$(".save").forEach(b=>b.onclick=async()=>{ try{ const r=await api("/api/config", readConfig()); dirty=false; draft=null; note(r.paused?"Saved. Campaign paused: rules changed, so re-authorise to resume.":"Configuration saved."); await refresh(); page("campaign"); }catch(e){note(e.message,true);} });
+document.addEventListener("click", e=>{
+  const dk=e.target.dataset.delK, dt=e.target.dataset.delT;
+  if(dk!==undefined){draft=readConfig();draft.knowledge.splice(+dk,1);dirty=true;fillConfig();}
+  if(dt!==undefined){draft=readConfig();draft.triggers.splice(+dt,1);dirty=true;fillConfig();}
+});
+$("#addFaq").onclick=()=>{draft=readConfig();draft.knowledge.push({id:"faq-"+Date.now().toString(36),kind:"faq",question:"",answer:"",examples:[]});dirty=true;fillConfig();};
+$("#addNote").onclick=()=>{draft=readConfig();draft.knowledge.push({id:"note-"+Date.now().toString(36),kind:"note",question:"",answer:"",examples:[]});dirty=true;fillConfig();};
+$("#addTrig").onclick=()=>{draft=readConfig();draft.triggers.push({id:"trg-"+Date.now().toString(36),pdf_name:"",keywords:[],phrases:[],aliases:[],destination_url:"",profile_label:"",reply_long:"Here is the {pdf_name} (PDF): {url}",reply_short:"You can get the {pdf_name} (PDF) from our channel profile: tap the channel name, then the link labelled “{profile_label}”."});dirty=true;fillConfig();};
+
+// ---------- rendering ----------
+function render(){
+  if(!S || !S.campaign){ $("#title").textContent="ReplyDesk: no campaign yet"; return; }
+  const A=S.authorization, C=S.campaign, st=C.status;
+  $("#title").textContent = A.video.title;
+  $("#modePill").textContent = S.mode==="demo" ? "Demo · simulated YouTube" : "Live YouTube"; $("#modePill").className="pill "+S.mode;
+  $("#statusPill").textContent = st; $("#statusPill").className="pill "+st;
+  $("#pauseBtn").hidden = st!=="active"; $("#resumeBtn").hidden = st!=="paused";
+  $("#navDemo").hidden = S.mode!=="demo";
+  $("#foot").innerHTML = `${esc(A.channel.title)}<br>${S.mode==="demo"?"Demo data only":"Live data"}${S.auto_send?"":"<br>Replies held for approval"}`;
+  $("#authKv").innerHTML = `<dt>Channel</dt><dd>${esc(A.channel.title)} <span class="reason">${esc(A.channel.id)}</span></dd>
+    <dt>Video</dt><dd>${esc(A.video.title)} <span class="reason">${esc(A.video.id)}</span></dd>
+    <dt>Type</dt><dd>${A.video.type==="short"?"Short (profile-link instructions)":"Long-form (download link)"}</dd>
+    <dt>Comments from</dt><dd>${esc(C.start_at||A.start_at)}</dd><dt>Polling</dt><dd>every ${A.poll_interval_s}s, new top-level comments only, channel's own comments ignored</dd>
+    <dt>Posting</dt><dd>${S.auto_send?"Automatic for supported requests":"Every reply waits for your approval (live policy hold)"}</dd>`;
+  $("#statusKv").innerHTML = `<dt>Status</dt><dd>${esc(st)}</dd><dt>Authorised</dt><dd>${A.authorized?esc(C.authorized_at):"not for the current rules"}</dd>
+    <dt>Last poll</dt><dd>${esc(C.last_poll_at||"never")} <span class="reason">${esc(C.last_poll_status||"")}</span></dd>
+    ${C.next_poll_after?`<dt>Backoff</dt><dd>until ${esc(C.next_poll_after)}</dd>`:""}
+    <dt>Replies</dt><dd>${Object.entries(S.outbox_counts).map(([k,v])=>`<span class="tag">${esc(k)}: ${v}</span>`).join("")||"none yet"}</dd>
+    <dt>Open reviews</dt><dd>${S.reviews.length}</dd>`;
+  $("#authRules").innerHTML = `<p><b>Approved answers</b> (${A.answers.length})</p>`+A.answers.map(a=>`<div class="rowcard"><span class="tag ${a.kind==="faq"?"info":""}">${a.kind}</span> ${esc(a.question)} <span class="reason">${esc(a.id)}</span><div class="quote">${esc(a.answer)}</div></div>`).join("")+
+    `<p><b>PDF triggers</b></p>`+A.triggers.map(t=>`<div class="rowcard"><b>${esc(t.pdf_name)}</b>: words ${t.keywords.map(k=>`<span class="tag ok">${esc(k)}</span>`).join("")} phrases ${t.phrases.map(k=>`<span class="tag">${esc(k)}</span>`).join("")}<div class="reason">Destination: ${esc(t.destination)}</div></div>`).join("");
+  $("#authSamples").innerHTML = A.sample_replies.map(s=>`<p><b>${esc(s.pdf_name)}</b> <span class="tag ${s.active_type==="long"?"ok":""}">Long-form${s.active_type==="long"?" · this video":""}</span></p><div class="quote">${esc(s.long||"(no download link configured)")}</div>
+    <p><span class="tag ${s.active_type==="short"?"ok":""}">Short${s.active_type==="short"?" · this video":""}</span></p><div class="quote">${esc(s.short||"(no profile label configured)")}</div>`).join("")+
+    `<p class="reason">Questions get the approved answer text exactly. A comment with both a question and a PDF request gets one reply: answer first, then the PDF instructions.</p>`;
+  $("#authStatement").textContent = A.statement;
+  const needAuth = st==="draft" || (st==="paused" && !A.authorized);
+  $("#startBtn").textContent = st==="draft" ? "Start campaign" : "Re-authorise & resume";
+  $("#startBtn").hidden = !needAuth; $("#authCheck").parentElement.hidden = !needAuth;
+  $("#authNote").textContent = needAuth ? "" : (st==="active" ? "Campaign is running." : "Paused. Resume from the header.");
+  // activity
+  $("#nActivity").textContent = S.activity.length; $("#nReview").textContent = S.reviews.length;
+  const yt = {}; (S.youtube_view?.replies||[]).forEach(r=>(yt[r.parent_id]=yt[r.parent_id]||[]).push(r));
+  $("#actList").innerHTML = S.activity.map(c=>{
+    const d=c.decision||{}; const tags=[];
+    if(c.status==="ignored_own") tags.push(`<span class="tag">channel's own comment: ignored</span>`);
+    if(d.question&&d.question!=="none") tags.push(`<span class="tag ${d.question==="answered"?"ok":"warn"}">question ${esc(d.question)}</span>`);
+    if(d.pdf&&d.pdf!=="none") tags.push(`<span class="tag ${d.pdf==="request"?"ok":d.pdf==="problem"?"warn":""}">PDF ${esc(d.pdf)}</span>`);
+    if(d.outcome==="ignore") tags.push(`<span class="tag">no action</span>`);
+    const reps = c.replies.map(o=>`<div class="rowcard"><span class="tag ${o.status==="sent"?"ok":o.status==="held"?"info":o.status==="failed"?"bad":"warn"}">${o.status==="sent"?"reply posted":esc(o.status)}</span>${o.sent_via==="reconciled"?`<span class="tag info">found on reconcile</span>`:""}<span class="reason">${o.purpose==="auto"?"automatic":"creator"} ${o.reply_id?"· id "+esc(o.reply_id):""} ${o.last_error&&o.status!=="sent"?"· "+esc(o.last_error):""}</span><div class="quote">${esc(o.text)}</div></div>`).join("");
+    const src = (d.sources||[]).map(s=>`<span class="tag info">${esc(s.type)}: ${esc(s.id)}</span>`).join("");
+    const rv = c.reviews.map(v=>`<div class="reason">⚑ ${esc(v.kind)} (${esc(v.status)}): ${esc(v.reason)}</div>`).join("");
+    const onYt = S.mode==="demo" ? `<div class="reason">On YouTube (simulated): ${(yt[c.comment_id]||[]).length} channel repl${(yt[c.comment_id]||[]).length===1?"y":"ies"}</div>` : "";
+    return `<div class="item"><div class="meta">${esc(c.author_name||"viewer")} · ${esc(c.published_at)}</div><div class="text">${esc(c.text||"(text removed after 30 days)")}</div>${tags.join("")}${src}${reps}${rv}${onYt}</div>`;
+  }).join("") || `<p class="empty">No comments since the campaign started.</p>`;
+  $("#events").innerHTML = S.events.map(e=>`${esc(e.ts)}  ${esc(e.kind)}  ${esc(e.detail)}`).join("<br>");
+  // review queue
+  const openIds = new Set(S.reviews.map(r=>String(r.id)));
+  $$("#revList [data-r]").forEach(el=>{ if(!openIds.has(el.dataset.r)) el.remove(); });
+  S.reviews.forEach(r=>{
+    if($(`#revList [data-r="${r.id}"]`)) return;
+    const el=document.createElement("div"); el.className="item"; el.dataset.r=r.id;
+    el.innerHTML=`<div class="meta">${esc(r.author_name||"viewer")} · <span class="tag warn">${esc(r.kind)}</span></div><div class="text">${esc(r.comment_text)}</div>
+      ${r.clause?`<div class="reason">Unresolved part: “${esc(r.clause)}”</div>`:""}<div class="reason">${esc(r.reason)}</div>
+      <label>Reply</label><textarea rows="3">${esc(r.draft_text||"")}</textarea>
+      <div class="row" style="margin-top:8px"><button class="btn primary" data-act="reply">${r.kind==="live_hold"?"Approve & post":"Post reply"}</button><button class="btn" data-act="dismiss">Dismiss</button></div>`;
+    el.querySelector("[data-act=reply]").onclick=async()=>{try{await api(`/api/review/${r.id}/reply`,{text:el.querySelector("textarea").value});note("Reply queued. It posts on the next cycle while the campaign is active.");refresh();}catch(e){note(e.message,true);}};
+    el.querySelector("[data-act=dismiss]").onclick=async()=>{try{await api(`/api/review/${r.id}/dismiss`,{});refresh();}catch(e){note(e.message,true);}};
+    $("#revList").append(el);
+  });
+  if(!S.reviews.length) $("#revList").innerHTML=`<p class="empty">Nothing needs you right now.</p>`; else $$("#revList .empty").forEach(e=>e.remove());
+  // demo
+  if(S.mode==="demo"){
+    const t=S.config.triggers[0];
+    $("#dLinks").innerHTML = t ? `Long-form download: <a href="${esc(t.destination_url)}" target="_blank" rel="noopener">${esc(t.destination_url)}</a><br>Short: <a href="${esc(S.demo_profile_url)}" target="_blank" rel="noopener">simulated channel profile</a> → “${esc(t.profile_label)}”` : "";
+    $("#dQuota").textContent = S.youtube_view?.quota_units ?? 0;
+  }
+  if(!dirty){ draft = structuredClone(S.config); fillConfig(); }
+}
+async function refresh(){ try{ S = await api("/api/state"); render(); }catch(e){ console.error(e); } }
+
+// ---------- controls ----------
+$("#startBtn").onclick=async()=>{
+  if(!$("#authCheck").checked) return note("Tick the confirmation first.",true);
+  if(dirty) return note("Save your configuration changes first.",true);
+  try{ if(S.campaign.status==="draft") await api("/api/start",{confirm_hash:S.authorization.config_hash}); else await api("/api/resume",{confirm_hash:S.authorization.config_hash}); $("#authCheck").checked=false; note("Campaign active."); refresh(); }catch(e){note(e.message,true);}
+};
+$("#pauseBtn").onclick=async()=>{await api("/api/pause",{}); note("Paused. Nothing will be posted until you resume."); refresh();};
+$("#resumeBtn").onclick=async()=>{try{await api("/api/resume",{}); note("Resumed."); refresh();}catch(e){note(e.message,true); page("campaign");}};
+$("#pollBtn").onclick=async()=>{try{const r=await api("/api/poll",{}); note(r.skipped?`Skipped: ${r.skipped}`:`Fetched ${r.fetched}, routed ${r.routed}, posted ${r.sent}.`); refresh();}catch(e){note(e.message,true);}};
+const examples=["guide!","Where does the worked example begin?","GUIDE please, and when does the example start?","The guide link is broken","I don't need the guide","Which broker do you recommend for options trading?","send me the worksheet","Is the worksheet free?"];
+$("#chips").innerHTML = examples.map(x=>`<button type="button">${esc(x)}</button>`).join("");
+$$("#chips button").forEach(b=>b.onclick=()=>{$("#dText").value=b.textContent;});
+async function addComment(poll){
+  try{ await api("/api/demo/comment",{text:$("#dText").value,author:$("#dAuthor").value,as_channel:$("#dOwn").checked}); $("#dText").value="";
+    if(poll){ const r=await api("/api/poll",{}); note(r.skipped?`Comment added. Poll skipped: ${r.skipped}`:`Fetched ${r.fetched}, posted ${r.sent}.`);} else note("Comment added. The poller will pick it up on its next cycle.");
+    refresh(); }catch(e){note(e.message,true);}
+}
+$("#dSend").onclick=()=>addComment(false); $("#dSendPoll").onclick=()=>addComment(true);
+$$("[data-fault]").forEach(b=>b.onclick=async()=>{await api("/api/demo/fault",{name:b.dataset.fault}); note("Fault armed for the next matching call.");});
+$$("[data-reset]").forEach(b=>b.onclick=async()=>{ if(!confirm("Erase demo comments, replies and decisions?")) return; await api("/api/demo/reset",{video_type:b.dataset.reset}); dirty=false; note("Demo reset."); refresh(); page("campaign");});
+refresh(); setInterval(refresh, 2500);
+</script>
+</body>
+</html>

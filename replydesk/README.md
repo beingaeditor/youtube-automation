@@ -1,5 +1,7 @@
 # ReplyDesk: YouTube comment automation (phase 1)
 
+Read the [pipeline guide](PIPELINE.md) for the comment flow, reply states, and local verification steps. [GitHub repository](https://github.com/beingaeditor/youtube-automation)
+
 ReplyDesk watches one creator-owned video and handles two recurring viewer requests:
 
 1. **Questions.** It answers in the comment thread using only creator-approved FAQs and video notes, posted word for word.
@@ -16,7 +18,8 @@ Python 3.10+. Quota-reset handling uses the system time-zone database or the Pyt
 ## Setup and launch (Windows PowerShell)
 
 ```powershell
-cd "C:\Users\samee\Documents\ChatGPT\youtube automation\replydesk"
+git clone https://github.com/beingaeditor/youtube-automation.git
+cd youtube-automation/replydesk
 ```
 
 Run the offline test suite:
@@ -37,11 +40,10 @@ Start the credential-free demo dashboard, then open http://127.0.0.1:8765:
 python -m replydesk serve --mode demo
 ```
 
-In the dashboard:
-1. **Campaign:** review what you are authorising, tick the box, and press **Start campaign**.
-2. **Demo console:** click an example comment, then **Add comment**. The background poller (every 15 s) picks it up, or press **Poll now**.
-3. **Activity** shows each decision, its source, and what was observed. **Review queue** shows exceptions only.
-4. Use **Pause**, **Resume**, the fault buttons (quota error, timeout after a successful send) and **Reset demo** (long-form or Short) to try the edge cases.
+1. In **Campaign**, open **Review rules and reply wording**, tick the confirmation box, and click **Start campaign**.
+2. In **Demo console**, select an example and click **Add & poll now**. **Add comment** leaves processing to the background poller.
+3. Open **Activity** for decisions, reply text, and links. Open **Review queue** for comments that need attention.
+4. Use **Pause**, **Resume**, **Simulate a failure**, and **Reset demo** to test the other paths.
 
 Useful CLI commands (demo):
 

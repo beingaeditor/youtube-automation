@@ -73,6 +73,11 @@ def _score(q: list[str], ref: list[str]) -> float:
     return 2 * p * r / (p + r)
 
 
+# Canonical terms that only name WHAT is being discussed (the PDF), never which fact is asked.
+# A question made only of these ("the pdf?") is fully "covered" by any PDF FAQ, e.g. the approved
+# "Is the PDF paid?", so it must not be auto-answered.
+SUBJECT_ONLY = {"material"}
+
 ANSWER_AT = 0.6     # auto-answer threshold
 CONSIDER_AT = 0.4   # below this the question is "unsupported"
 TIE_MARGIN = 0.08   # two different items this close -> ambiguous
@@ -107,6 +112,10 @@ def answer_clause(clause: Clause, knowledge: list[Knowledge]) -> QuestionResult:
     if not q:
         return QuestionResult(clause.text, "ambiguous",
                               reason="Question is too vague to match an approved answer.")
+    if set(q) <= SUBJECT_ONLY:
+        return QuestionResult(clause.text, "ambiguous",
+                              reason="Question names the PDF but not what the viewer wants to know about "
+                                     "it, so no approved answer was posted.")
     qs = set(q)
     scored = []      # (best score with all question terms covered, best score overall, uncovered, item)
     for item in knowledge:

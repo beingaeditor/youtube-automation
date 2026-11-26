@@ -76,6 +76,11 @@ def classify_clause(clause: Clause, trig: Trigger, generic_ok: bool) -> PdfMatch
             return PdfMatch(trig.id, "request", text, f"phrase “{phrase}”")
 
     if not mentions_pdf:
+        # With one PDF configured, a question that asks for "the pdf" / "the link" can only mean it.
+        # Only the question form counts: statements with generic words ("make a guide please") do not.
+        if (mentions_generic and clause.question and QUESTION_REQUEST.search(text)
+                and not NEGATION.search(text)):
+            return PdfMatch(trig.id, "request", text, "question asking for the PDF (generic word)")
         return None
     if NEGATION.search(text):
         return PdfMatch(trig.id, "declined", text, "negated mention")

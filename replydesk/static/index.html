@@ -211,7 +211,19 @@ $("#addTrig").onclick=()=>{draft=readConfig();draft.triggers.push({id:"trg-"+Dat
 
 // ---------- rendering ----------
 function render(){
-  if(!S || !S.campaign){ $("#title").textContent="ReplyDesk: no campaign yet"; return; }
+  if(!S) return;
+  $("#pollBtn").disabled = $("#startBtn").disabled = !S.campaign;
+  if(!S.campaign){
+    $("#title").textContent="Set up your first campaign";
+    $("#navDemo").hidden=S.mode!=="demo";
+    $("#pauseBtn").hidden=$("#resumeBtn").hidden=true;
+    if(!draft){
+      draft={video_type:"long",poll_interval_s:60,knowledge:[],triggers:[]};
+      fillConfig();
+      page("setup");
+    }
+    return;
+  }
   const A=S.authorization, C=S.campaign, st=C.status;
   $("#title").textContent = A.video.title;
   $("#modePill").textContent = S.mode==="demo" ? "Demo · simulated YouTube" : "Live YouTube"; $("#modePill").className="pill "+S.mode;

@@ -11,6 +11,43 @@ The creator configures the campaign, reviews the rules, and presses Start. Demo 
 
 Python 3.10+. Quota-reset handling uses the system time-zone database or the Python `tzdata` package on Windows. The walkthrough optionally uses `pypdf` to inspect the demo PDF.
 
+## YouTube clipping
+
+Run from this directory with Python 3.10+ and FFmpeg and ffprobe on `PATH`. FFmpeg needs the `libx264` and AAC encoders. Install `yt-dlp` and put a supported Deno or Node.js version on `PATH` for YouTube. Install `faster-whisper` for automatic selection. The first transcription with a named model downloads its weights. You can also pass a local model directory as `model_size`. [yt-dlp setup](https://github.com/yt-dlp/yt-dlp#dependencies) · [Faster Whisper setup](https://github.com/SYSTRAN/faster-whisper#usage)
+
+```powershell
+python -m pip install -U "yt-dlp[default]"
+python -m pip install faster-whisper
+```
+
+### Create a highlight from the campaign video
+
+In live mode, save the client's YouTube video and select **Campaign → Create best clip**. ReplyDesk uses that video, looks for the strongest self-contained moment, and exports one MP4. It shows the source interval and the reason for the choice alongside **Download MP4**. Allow time for the download, transcription and encoding. If speech gives no usable cut, ReplyDesk looks for sustained visual activity. Source videos that already fit in a short clip can be kept whole.
+
+The dashboard uses the `small` Whisper model by default. Set `REPLYDESK_CLIP_MODEL` to a model name or local model path before starting ReplyDesk to override it. For a campaign video that requires YouTube sign-in for download, set `REPLYDESK_CLIP_COOKIES` to the path of a local Netscape-format cookie file.
+
+### Use the clipping API from the app
+
+Call `replydesk.clips` from a worker in the company app. Ingestion returns a `Source` with an absolute local path and duration in seconds. Keep that path with the job and reuse the same `Source` for all clips. Use `open_source` to reopen it after a restart. `select_manual` takes `HH:MM:SS[.ffffff]` timestamps or numeric seconds. `export_clip` returns the path, requested start and end, and ffprobe's actual MP4 duration in seconds.
+
+If an authorized video requires sign-in, pass a local Netscape-format cookie file as `cookies_file`.
+
+```python
+from replydesk.clips import export_clip, ingest_source, select_manual, suggest_clips, transcribe
+
+source = ingest_source(authorized_youtube_url, "data/clipping/sources")
+manual = select_manual(source, "00:12:15.500", "00:12:47.000")
+print(export_clip(source, manual, "data/clipping/exports"))
+
+# Automatic mode, using the same local source. Review the proposed cuts before exporting.
+proposals = suggest_clips(source, transcribe(source))
+for proposal in proposals:
+    print(proposal.start, proposal.end, proposal.reason)
+# Export any approved proposal with export_clip(source, proposal, "data/clipping/exports").
+```
+
+For one automatic export, call `create_best_clip(source, "data/clipping/exports")` from `replydesk.clips`. Selection uses word timestamps, sentence boundaries, pauses, and English transcript cues for questions, demos, and results. The proposal API returns up to three non-overlapping 25–45 second cuts. A short or sparsely spoken video can yield fewer proposals.
+
 ---
 
 ## Setup and launch (Windows PowerShell)

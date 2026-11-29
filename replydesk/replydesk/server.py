@@ -5,7 +5,9 @@ import json
 import logging
 import os
 import re
+import shutil
 import threading
+from dataclasses import asdict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from .app import ROOT, data_dir, sim_for
@@ -70,6 +72,21 @@ def make_handler(svc: Service, base_url: str):
             n = int(self.headers.get("Content-Length") or 0)
             return json.loads(self.rfile.read(n) or b"{}") if n else {}
 
+        def _clip_download(self, path):
+            try:
+                source = path.open("rb")
+            except FileNotFoundError:
+                return self._send(404, b"not found", "text/plain")
+            with source:
+                self.send_response(200)
+                self.send_header("Content-Type", "video/mp4")
+                self.send_header("Content-Length", str(os.fstat(source.fileno()).st_size))
+                self.send_header("Content-Disposition", f'attachment; filename="{path.name}"')
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                if self.command != "HEAD":
+                    shutil.copyfileobj(source, self.wfile)
+
         # ---- GET ----
         def do_HEAD(self):
             self.do_GET()
@@ -86,6 +103,9 @@ def make_handler(svc: Service, base_url: str):
                     st["youtube_view"] = {"replies": sim.all_replies(), "quota_units": sim.quota_used()}
                     st["demo_profile_url"] = f"{base_url}/demo/channel"
                 return self._json(st)
+            clip = re.fullmatch(r"/api/clip/([^/]+)/([^/]+)", path)
+            if clip and (file := svc.campaign_clip_file(*clip.groups())):
+                return self._clip_download(file)
             m = re.fullmatch(r"/files/([A-Za-z0-9._-]+\.pdf)", path)
             if m and mode == "demo":
                 fp = os.path.join(dd, "files", m.group(1))
@@ -109,6 +129,10 @@ def make_handler(svc: Service, base_url: str):
             path = self.path.split("?")[0]
             try:
                 body = self._body()
+                if mode == "live" and path == "/api/clip":
+                    video_id = body.get("video_id")
+                    clip = svc.create_campaign_clip(video_id)
+                    return self._json({**asdict(clip), "download_url": f"/api/clip/{video_id}/{clip.path.name}"})
                 if path == "/api/config":
                     return self._json(svc.save_config(body))
                 if path == "/api/start":

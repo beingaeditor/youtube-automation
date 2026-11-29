@@ -5,7 +5,11 @@ The dashboard and CLI call this; the engine does the per-cycle work.
 from __future__ import annotations
 
 import json
+import os
+import re
 import threading
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from .config import CampaignConfig, ConfigError
 from .engine import Engine
@@ -25,6 +29,7 @@ class Service:
         self._yt_factory = yt_factory      # callable -> YouTube client (one per thread)
         self.auto_send = auto_send
         self._local = threading.local()
+        self._clip_lock = threading.Lock()
 
     # one SQLite connection + client per thread
     @property
@@ -118,6 +123,42 @@ class Service:
         if vid["channel_id"] != me["channel_id"]:
             raise ServiceError("That video is not owned by the signed-in channel.")
         return me, vid
+
+    def _clip_directory(self, video_id: str) -> Path:
+        return Path(self.db_path).resolve().parent / "clips" / video_id
+
+    def create_campaign_clip(self, expected_video_id: str):
+        """Export the best moment from the configured live campaign video."""
+        from .clips import create_best_clip, ingest_source
+
+        if self.mode != "live":
+            raise ServiceError("Clipping needs a live campaign video.")
+        cfg = self.config()
+        if not cfg or not re.fullmatch(r"[A-Za-z0-9_-]{11}", cfg.video_id):
+            raise ServiceError("Save the campaign's YouTube video first.")
+        if cfg.video_id != expected_video_id:
+            raise ServiceError("The campaign video changed. Refresh and try again.")
+        if not self._clip_lock.acquire(blocking=False):
+            raise ServiceError("A clip is already being generated. Wait for it to finish.")
+        try:
+            self._verify_ownership(cfg)
+            with TemporaryDirectory(prefix="replydesk-clip-") as directory:
+                source = ingest_source(f"https://www.youtube.com/watch?v={cfg.video_id}", directory,
+                                       cookies_file=os.environ.get("REPLYDESK_CLIP_COOKIES") or None)
+                return create_best_clip(source, self._clip_directory(cfg.video_id),
+                                        model_size=os.environ.get("REPLYDESK_CLIP_MODEL") or "small")
+        finally:
+            self._clip_lock.release()
+
+    def campaign_clip_file(self, video_id: str, filename: str) -> Path | None:
+        if self.mode != "live" or not re.fullmatch(r"[A-Za-z0-9_-]{11}", video_id):
+            return None
+        cfg = self.config()
+        if cfg and cfg.video_id == video_id and re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9_.-]*\.mp4", filename):
+            path = self._clip_directory(video_id) / filename
+            if path.is_file():
+                return path
+        return None
 
     def start(self, confirm_hash: str) -> dict:
         camp, cfg = self.campaign(), self.config()

@@ -119,6 +119,7 @@ h3 { font-size: 1rem; font-weight: 700; }
 .campaign-action .text-button { margin-top: 12px; }
 .campaign-action label { margin-top: 14px; }
 .campaign-action .btn { margin-top: 0; }
+#campaignClip { margin-bottom: 16px; }
 .campaign-section-title { margin: 0 0 10px; }
 details.panel { padding-block: 0; }
 details > summary { min-height: 48px; padding: 13px 0; font-weight: 650; }
@@ -250,6 +251,14 @@ textarea { resize: vertical; min-height: 68px; }
           <button class="btn primary" id="demoShortcut" data-view="demo" hidden>Open demo console</button>
         </div>
       </div>
+    </div>
+    <div class="panel" id="campaignClip" hidden>
+      <h2>Campaign highlight</h2>
+      <div class="row">
+        <button class="btn primary" id="clipBtn">Create best clip</button>
+        <a class="btn" id="clipDownload" hidden>Download MP4</a>
+      </div>
+      <p class="reason" id="clipStatus" role="status">ReplyDesk picks and exports one highlight from this video.</p>
     </div>
     <h2 class="campaign-section-title">Campaign details</h2>
     <div class="grid2">
@@ -447,6 +456,7 @@ function render(){
   $("#title").textContent = A.video.title;
   $("#campaignChannel").textContent = A.channel.title;
   $("#campaignType").textContent = A.video.type==="short" ? "Short" : "Long-form video";
+  renderClip();
   if ($("#statusPill").textContent !== st) $("#statusPill").textContent = st;
   $("#statusPill").className="pill "+st;
   $("#pauseBtn").hidden = st!=="active"; $("#resumeBtn").hidden = st!=="paused";
@@ -531,6 +541,29 @@ async function refresh(){
 }
 
 // ---------- controls ----------
+let clipJob;
+function renderClip(){
+  $("#campaignClip").hidden = S.mode !== "live";
+  $("#clipBtn").disabled = !!clipJob?.pending || !!S.connection?.pending;
+  const job = clipJob?.videoId === S.config?.video_id ? clipJob : null;
+  const link = $("#clipDownload"), result = job?.result;
+  link.hidden = !result;
+  if(result) link.href = result.download_url;
+  else link.removeAttribute("href");
+  const message = job?.pending ? "Finding the strongest moment and exporting your MP4…" :
+    (job?.error || (result ? `${result.start.toFixed(2)}s–${result.end.toFixed(2)}s · ${result.actual_duration.toFixed(2)}s MP4. ${result.reason}` :
+      "ReplyDesk picks and exports one highlight from this video."));
+  if($("#clipStatus").textContent !== message) $("#clipStatus").textContent = message;
+}
+$("#clipBtn").onclick=async()=>{
+  if(dirty) return note("Save your campaign changes first.",true);
+  const videoId = S.config.video_id;
+  clipJob = {videoId, pending:true};
+  renderClip();
+  try { clipJob.result = await api("/api/clip", {video_id:videoId}); }
+  catch(e) { clipJob.error = e.message; }
+  finally { clipJob.pending = false; renderClip(); }
+};
 $("#startBtn").onclick=async()=>{
   if(!$("#authCheck").checked) return note("Tick the confirmation first.",true);
   if(dirty) return note("Save your configuration changes first.",true);
